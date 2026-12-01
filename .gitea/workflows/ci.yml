@@ -1,0 +1,40 @@
+# Gitea Actions version of .github/workflows/tests.yml (the .github files stay: they run on GitHub after the sync). Tests only. The njord-ns-server dependency is fetched from its public GitHub repository, as before.
+# No third-party actions. Image local/ci-node22-chromium:1: Node 22 with git, built on the Docker runner.
+name: Tests
+on:
+  push:
+    branches: [develop, master, 'release/**']
+  workflow_dispatch:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: local/ci-node22-chromium:1
+    services:
+      mongo:
+        image: mongo:8
+        # throwaway test data in memory: the CI disk is too slow for synced writes
+        options: --tmpfs /data/db
+    env:
+      FREYA_TEST_MONGO: mongodb://mongo:27017
+    steps:
+      - name: Fetch the pushed commit
+        env:
+          GIT_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git -c credential.helper='!f() { echo username=ci; echo "password=$GIT_TOKEN"; }; f' \
+            fetch -q --tags https://git.toth.casa/tothcsaba/freya-ns-api.git "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          git rev-parse HEAD
+      - name: Wait for MongoDB (fail, do not let tests skip)
+        run: |
+          node -e 'const net=require("net");let n=0;const t=()=>net.connect(27017,"mongo").on("connect",()=>process.exit(0)).on("error",()=>++n>60?process.exit(1):setTimeout(t,1000));t()'
+      - name: Tool versions
+        run: node --version; npm --version
+      - run: npm ci
+      - run: npm test
