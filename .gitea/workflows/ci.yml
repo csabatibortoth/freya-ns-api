@@ -37,4 +37,8 @@ jobs:
       - name: Tool versions
         run: node --version; npm --version
       - run: npm ci
-      - run: npm test
+      # as an ordinary user, like on GitHub: a hook-folder permission test expects a server that is not root
+      - name: Test (not as root)
+        run: |
+          chown -R node:node .
+          runuser -u node -- env HOME=/home/node npm test
