@@ -260,24 +260,24 @@ class Import {
         }
         const username = typeof item.username === 'string' ? item.username.trim().toLowerCase() : item.username;
         const fields = pick(item, ['email', 'displayName', 'role', 'active', 'passwordHash']);
+        const adminGuard = require('../userService/adminGuard');
 
         const found = typeof username === 'string' ? await User.findOne({ username }) : null;
         if (!found) {
-            await User.create({ username, ...fields });
+            const created = await User.create({ username, ...fields });
+            if (adminGuard.isEffectiveAdmin(created)) await adminGuard.addAdmin(created._id); // counted last (AES-21)
             logService.addSecurityLogInfoEntry('User imported: ', username, ' by ', this.actor?.username);
             return 'created';
         }
         // The account that runs the import is never changed by it: it must not lock itself out.
         if (!this.overwrite || found.id === this.actor?.id) return 'skipped';
 
-        const wasAdmin = found.role === 'admin' && found.active;
         found.set(fields);
-        if (wasAdmin && !(found.role === 'admin' && found.active)) {
-            const otherAdmin = await User.exists({ _id: { $ne: found._id }, role: 'admin', active: true });
-            if (!otherAdmin) throw new HttpError(409, 'The last active admin cannot be demoted or deactivated');
-        }
         found.tokenVersion += 1; // the tokens of the account as it was stop working
+        // the guard first when the user stops being an admin, last when they become one (AES-21)
+        if (!adminGuard.isEffectiveAdmin(found)) await adminGuard.removeAdmin(found._id);
         await found.save();
+        if (adminGuard.isEffectiveAdmin(found)) await adminGuard.addAdmin(found._id);
         logService.addSecurityLogInfoEntry('User overwritten by import: ', username, ' by ', this.actor?.username);
         return 'updated';
     }

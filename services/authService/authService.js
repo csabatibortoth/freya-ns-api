@@ -117,7 +117,10 @@ async function authenticate(req, res, next) {
         throw new HttpError(401, 'Authentication token is no longer valid');
     }
 
-    req.user = { id: String(user._id), username: user.username, role: user.role };
+    // an admin only when the last-admin guard counts them too (AES-21): a change cut short fails closed, as a reader
+    let role = user.role;
+    if (role === 'admin' && !(await require('../userService/adminGuard').isCounted(user._id))) role = 'reader';
+    req.user = { id: String(user._id), username: user.username, role };
     next();
 }
 

@@ -37,4 +37,5 @@ module.exports = {
     Metric: require('./metricModel'),
     AuditEvent: require('./auditEventModel'),
     AuditCounter: require('./auditCounterModel'),
+    AuthGuard: require('./authGuardModel'),
 };

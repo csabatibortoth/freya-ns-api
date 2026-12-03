@@ -11,7 +11,8 @@ const number = (value, fallback) => {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
-const roles = (value) => value.split(',').map((role) => role.trim()).filter(Boolean);
+// "user", the role of older versions, is read as "reader" (AES-21): a setting that named it keeps its meaning
+const roles = (value) => [...new Set(value.split(',').map((role) => role.trim()).filter(Boolean).map((role) => (role === 'user' ? 'reader' : role)))];
 
 module.exports = Object.freeze({
     serverName: env.FREYA_SERVER_NAME || 'freya-ns-api-1',
@@ -94,7 +95,8 @@ module.exports = Object.freeze({
     trustedProxies: String(env.FREYA_TRUSTED_PROXIES ?? '').split(',').map((item) => item.trim()).filter(Boolean),
 
     // Roles that may change zones, records and the blocking, comma separated. Every signed-in user may read them.
-    dnsWriteRoles: roles(env.FREYA_DNS_WRITE_ROLES || 'admin'),
+    // editor is the role that changes them (AES-21): always in the list
+    dnsWriteRoles: [...new Set([...roles(env.FREYA_DNS_WRITE_ROLES || 'admin'), 'editor'])],
 
     // When the block lists are downloaded again, as a cron expression. Empty: only on request.
     blockListRefreshCron: env.FREYA_BLOCKLIST_REFRESH_CRON ?? '0 4 * * *',

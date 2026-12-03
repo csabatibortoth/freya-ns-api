@@ -437,17 +437,26 @@ are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
 | --- | --- |
 | `page`, `limit` | Paging; `limit` defaults to 20 and is capped at 100 |
 | `q` | Text search in username, e-mail and display name |
-| `role` | `admin` or `user` |
+| `role` | `admin`, `editor` or `reader` (`user` is read as `reader`) |
 | `active` | `true` or `false` |
 | `sort` | Field to sort by, prefixed with `-` for descending, e.g. `-createdAt` |
 
 Rules worth knowing:
 
-- There are two roles, `admin` and `user`. New users get `user` unless stated otherwise.
+- There are three roles: `admin` (everything), `editor` (also changes the zones, the records and the blocking:
+  it is always one of `FREYA_DNS_WRITE_ROLES`) and `reader`. New users get `reader` unless stated otherwise.
+  `user`, the role of older versions, is a `reader`: such users are changed at start-up (an audited
+  `user.migrate`), and the API still accepts `user` as the name of `reader`.
 - Passwords must be 8 to 128 characters long.
-- The last active admin cannot be deleted, demoted or deactivated.
-- Changing a password, logging out, deactivating or deleting a user invalidates
-  that user's tokens immediately.
+- An admin can not change their own role.
+- The last admin can not be deleted, demoted or deactivated, also not by two changes at the same time (from two
+  servers on one database, or a users import): the admins are counted in one document (`authguards`), which a
+  removal changes first and only while another admin is left. A user is an admin only when their document says
+  `admin` and the guard counts them. A change that was cut short between the two writes (the server stopped) leaves
+  a user that is shown with `adminPending: true` and acts as a reader: saving it again, as admin or with another
+  role, finishes it.
+- Changing a password or the role, logging out, deactivating or deleting a user invalidates that user's tokens
+  immediately.
 
 ### Zones
 

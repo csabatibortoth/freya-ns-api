@@ -34,6 +34,7 @@ test.before(async () => {
     await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
     await User.create({ username: 'ada', email: 'ada@example.com', role: 'admin', passwordHash: await authService.hashPassword(PASSWORD) });
     await User.create({ username: 'bob', email: 'bob@example.com', role: 'user', passwordHash: await authService.hashPassword('reader-password') });
+    await require('../services/userService/adminGuard').seed(); // the app counts only guarded admins (AES-21)
     server = await new Promise((resolve) => { const s = createApp().listen(0, '127.0.0.1', () => resolve(s)); });
     base = `http://127.0.0.1:${server.address().port}/api`;
 });

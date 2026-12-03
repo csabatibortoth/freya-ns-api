@@ -1,6 +1,9 @@
 const mongoose = require('mongoose');
 
-const ROLES = ['admin', 'user'];
+// admin: everything. editor: zones, records and the blocking. reader: reads them. (AES-21; "user" of older versions
+// is a reader: it is migrated at start-up, and accepted as a name for reader in the API.)
+const ROLES = ['admin', 'editor', 'reader'];
+const roleName = (role) => (role === 'user' ? 'reader' : role);
 
 const userSchema = new mongoose.Schema(
     {
@@ -24,7 +27,7 @@ const userSchema = new mongoose.Schema(
             match: [/^[^\s@]+@[^\s@]+$/, 'email is not valid'],
         },
         displayName: { type: String, trim: true, maxlength: 100, default: '' },
-        role: { type: String, enum: ROLES, default: 'user' },
+        role: { type: String, enum: ROLES, default: 'reader', set: roleName },
         active: { type: Boolean, default: true },
         passwordHash: { type: String, required: true, select: false },
         // Bumped whenever existing tokens must stop working (password change, logout everywhere).
@@ -52,4 +55,5 @@ const User = mongoose.model('User', userSchema);
 
 module.exports = User;
 module.exports.ROLES = ROLES;
+module.exports.roleName = roleName;
 module.exports.toPublic = (plain) => toPublic(null, { ...plain });

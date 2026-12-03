@@ -25,6 +25,7 @@ async function main() {
 
     const modelService = loadModelService();
     await modelService.connectToDB();
+    await userService.prepareRoles();
     await userService.ensureDefaultAdmin();
 
     const server = await serverService.startServer(createApp());
