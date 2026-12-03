@@ -166,7 +166,26 @@ async function begin(action, { actor = { id: null, username: null, via: 'system'
     ));
 }
 
-/** Counts one sign-in event of this minute; true while it is within the limits. */
+/**
+ * A change of the server's own (a schedule): begin(), the work, then its outcome. When the event can not be
+ * written, the work is NOT done and the 503 error is thrown. A failure of the work is recorded as failed (without
+ * its message, which may hold internals) and thrown again. resultDetails(result) may add details of what was done.
+ */
+async function run(action, options, work, resultDetails = () => undefined) {
+    const finish = await begin(action, options);
+    let result;
+    try {
+        result = await work();
+    } catch (err) {
+        await finish({ outcome: 'failed', details: options?.details });
+        throw err;
+    }
+    const more = resultDetails(result);
+    await finish({ outcome: 'ok', details: more ? { ...(options?.details ?? {}), ...more } : options?.details });
+    return result;
+}
+
+/** Counts one sign-in event of this minute: { own, all } - the counts of its address and of all addresses. */
 async function withinSignInLimits(ip, at) {
     const minute = Math.floor(at.getTime() / MINUTE);
     const bump = (key) => AuditCounter.findOneAndUpdate(
@@ -175,7 +194,7 @@ async function withinSignInLimits(ip, at) {
         { upsert: true, returnDocument: 'after', lean: true }
     );
     const [own, all] = await Promise.all([bump(digest('address', ip, minute)), bump(digest('total', minute))]);
-    return own.count <= SIGN_IN_LIMITS.address && all.count <= SIGN_IN_LIMITS.total;
+    return { own: own.count, all: all.count };
 }
 
 /**
@@ -187,31 +206,26 @@ function recordSignIn({ action, outcome, user = null, ip = null, reason }) {
         const at = new Date();
         const actor = user ? { id: String(user._id ?? user.id), username: short(user.username, 64), via: 'password' } : { id: null, username: null, via: 'none' };
         const details = reason ? { reason: short(reason, 64) } : undefined;
-        if (await withinSignInLimits(ip ?? 'unknown', at)) {
+        const { own, all } = await withinSignInLimits(ip ?? 'unknown', at);
+        if (own <= SIGN_IN_LIMITS.address && all <= SIGN_IN_LIMITS.total) {
             await AuditEvent.create({ at, actor, action, target: { kind: 'user', id: actor.id, name: actor.username }, outcome, ip: address(ip), details, expiresAt: expiresAt(at) });
             return;
         }
+        // Over a limit: counted in a summary. While the total is within its limit, one summary per address (the
+        // events and summaries of a minute together stay within that limit); over the total, ONE summary for the
+        // minute, whatever the number of addresses (Gordon's review: a flood from many addresses stays bounded).
         const minute = Math.floor(at.getTime() / MINUTE);
+        const overall = all > SIGN_IN_LIMITS.total;
         await AuditEvent.updateOne(
-            { bucket: digest('suppressed', ip ?? 'unknown', minute) },
+            { bucket: overall ? digest('suppressed-all', minute) : digest('suppressed', ip ?? 'unknown', minute) },
             {
                 $inc: { 'details.count': 1 },
                 $max: { 'details.lastAt': at },
-                $setOnInsert: { at, actor: { id: null, username: null, via: 'none' }, action: 'auth.suppressed', outcome: 'suppressed', ip: address(ip), expiresAt: expiresAt(at) },
+                $setOnInsert: { at, actor: { id: null, username: null, via: 'none' }, action: 'auth.suppressed', outcome: 'suppressed', ip: overall ? null : address(ip), expiresAt: expiresAt(at) },
             },
             { upsert: true }
         );
     })());
-}
-
-/** An event of the server itself (e.g. the first admin created at start-up). Never blocks and never throws. */
-function recordSystem(action, target = {}, details) {
-    const at = new Date();
-    return track(AuditEvent.create({
-        at, actor: { id: null, username: null, via: 'system' }, action,
-        target: { kind: target.kind ?? null, id: target.id ? String(target.id) : null, name: target.name ?? null },
-        outcome: 'ok', details, expiresAt: expiresAt(at),
-    }));
 }
 
 /** Events that stayed pending longer than a request can take: the server stopped in between. */
@@ -259,4 +273,4 @@ async function listEvents(query = {}) {
     return findPage(AuditEvent, filter, parsePaging(query), { at: -1, _id: -1 }, toPublic);
 }
 
-module.exports = { audited, begin, recordSignIn, recordSystem, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };
+module.exports = { audited, begin, run, recordSignIn, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };

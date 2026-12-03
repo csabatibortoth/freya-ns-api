@@ -131,14 +131,15 @@ async function ensureDefaultAdmin() {
     if (await User.exists({})) return;
 
     const password = config.defaultAdminPwd || crypto.randomBytes(12).toString('base64url');
-    const admin = await createUser({
+    // Audited first, like every change (AES-22 review): without its event, the admin is not created and the start fails
+    const auditService = require('../auditService/auditService');
+    await auditService.run('user.create', { target: { kind: 'user', name: config.defaultAdminUser }, details: { reason: 'first admin, created at start-up' } }, () => createUser({
         username: config.defaultAdminUser,
         email: config.defaultAdminEmail,
         displayName: 'Administrator',
         role: 'admin',
         password,
-    });
-    require('../auditService/auditService').recordSystem('user.create', { kind: 'user', id: admin.id, name: admin.username }, { reason: 'first admin, created at start-up' });
+    }));
 
     if (!config.defaultAdminPwd) {
         console.log(`Created default admin "${config.defaultAdminUser}" with password: ${password}`);

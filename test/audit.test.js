@@ -326,3 +326,52 @@ withDb('a route can name a target the client is not shown', async () => {
         await new Promise((resolve) => s.close(resolve));
     }
 });
+
+withDb('a flood from many addresses stays bounded: one summary for the minute over the total limit', async () => {
+    for (let i = 0; i < 260; i++) auditService.recordSignIn({ action: 'auth.login', outcome: 'failed', ip: `203.0.113.${i % 250}`, reason: 'unknown account' });
+    await auditService.settled();
+    const stored = await AuditEvent.countDocuments({});
+    assert.ok(stored <= auditService.SIGN_IN_LIMITS.total + 1, `${stored} events for 260 sign-ins from 250 addresses`);
+    const summaries = await AuditEvent.find({ action: 'auth.suppressed' }).lean();
+    assert.equal(summaries.length, 1);
+    assert.equal(summaries[0].ip, null);
+    assert.equal(summaries[0].details.count, 60);
+});
+
+withDb('a change of a schedule is audited first: not done when the event can not be written, failed when it fails', async (t) => {
+    let done = 0;
+    const result = await auditService.run('blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, async () => { done++; return 3; }, (count) => ({ lists: count }));
+    assert.equal(result, 3);
+    await assert.rejects(auditService.run('certificate.renew', { details: { trigger: 'schedule' } }, async () => { throw new Error('authority says no: https://acme.example/secret'); }), /authority says no/);
+    await auditService.settled();
+    const list = await events();
+    assert.deepEqual(list.map((event) => [event.action, event.outcome, event.actor.via]), [['blocklist.refresh', 'ok', 'system'], ['certificate.renew', 'failed', 'system']]);
+    assert.deepEqual(list[0].details, { trigger: 'schedule', lists: 3 });
+    assert.ok(!JSON.stringify(list).includes('acme.example'), 'the message of a failure is not stored');
+
+    t.mock.method(AuditEvent, 'create', async () => { throw new Error('down'); });
+    await assert.rejects(auditService.run('blocklist.refresh', {}, async () => { done++; }), (err) => err.status === 503);
+    assert.equal(done, 1, 'the work was not done without its event');
+});
+
+withDb('the first admin is created only with its audit event', async (t) => {
+    const User = require('../model/mongoDB/userModel');
+    const userService = require('../services/userService/userService');
+    const config = require('../config/config');
+    t.mock.method(User, 'exists', async () => null); // as if there were no user yet
+    const create = AuditEvent.create;
+    t.mock.method(AuditEvent, 'create', async function failing(...args) {
+        if (args[0]?.outcome === 'pending') throw new Error('the audit store is down');
+        return create.apply(this, args);
+    });
+    await assert.rejects(userService.ensureDefaultAdmin(), (err) => err.status === 503);
+    assert.equal(await User.countDocuments({ username: config.defaultAdminUser }), 0, 'no admin without its event');
+
+    t.mock.restoreAll();
+    t.mock.method(User, 'exists', async () => null);
+    t.mock.method(console, 'log', () => {});
+    await userService.ensureDefaultAdmin();
+    assert.equal(await User.countDocuments({ username: config.defaultAdminUser }), 1);
+    const [event] = await events({ action: 'user.create' });
+    assert.deepEqual([event.outcome, event.actor.via, event.target.name, event.details.reason], ['ok', 'system', config.defaultAdminUser, 'first admin, created at start-up']);
+});

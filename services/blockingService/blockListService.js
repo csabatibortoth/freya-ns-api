@@ -243,8 +243,12 @@ function startSchedule() {
     if (!expression) return null;
     if (!cron.validate(expression)) throw new Error(`FREYA_BLOCKLIST_REFRESH_CRON is not a cron expression: ${expression}`);
 
+    // audited first, as every change (AES-22 review): when the event can not be written, nothing is downloaded
+    const audited = () => require('../auditService/auditService').run(
+        'blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, refreshAll, (count) => ({ lists: count })
+    );
     return cron.schedule(expression, () => {
-        refreshAll().catch((err) => logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err));
+        audited().catch((err) => logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err));
     });
 }
 

@@ -981,14 +981,17 @@ Every request that changes something (zones, records, the blocking, users and th
 the monitoring data, an import) is written to the audit trail **before** the change is made: who, when, from which
 address, what, and the target. When the answer has been sent, the event gets its outcome: `ok`, `denied` (not
 allowed) or `failed`. If the event can not be written, the change is refused with **503** and nothing is changed.
-Reading is never blocked by the audit. Sign-ins and sign-outs are recorded too (without blocking them), and so is an
-export, because it can hold the password hashes.
+Reading is never blocked by the audit. What the server changes by itself is audited the same way, as the server:
+the first admin created at start-up (the start fails without its event), and the scheduled download of the block
+lists and renewal of the certificate (not done without their event). Sign-ins and sign-outs are recorded too
+(without blocking them), and so is an export, because it can hold the password hashes.
 
 What is stored are the **names** of the fields that were sent, with the values of a few harmless ones only (`ttl`,
 `type`, `active`, `enabled`, `role`, `name`, `username`, `mode`, and the `include` and `existing` of an export or import). Passwords, tokens, keys and the data of DNS records
 (a TXT record can hold a verification token) are never stored. For a failed sign-in of an unknown account, the name
 typed is not stored either: people type passwords into that field. Sign-in events are limited to 20 a minute per
-address and 200 a minute in all; over that, one `auth.suppressed` event per address and minute counts the rest.
+address and 200 a minute in all; over that, an `auth.suppressed` event counts the rest: one per address and minute
+while the total is within its limit, and one for the whole minute over it, however many addresses take part.
 
 MongoDB here usually runs without transactions, so the event and the change are two steps. An event that is still
 `pending` two minutes later (the server stopped in between) is marked `unknown`: the change may or may not have been
