@@ -55,15 +55,23 @@ async function authentication(creds, { ip } = {}) {
     // itself. Both get the same limits, waits and answers, so the counting tells nothing about which accounts exist.
     const user = await User.findOne({ $or: [{ username: login }, { email: login }] }).select('+passwordHash');
     const account = user ? `user:${user._id}` : `name:${login}`;
-    // a wait that runs refuses before the password is looked at: the same for known and unknown names
+    // An address that waits is refused with 429 before the password is looked at: the same for every name.
+    let accountWaits;
     try {
-        await loginGuard.check(account, address);
+        accountWaits = await loginGuard.check(account, address);
     } catch (err) {
-        if (err.status === 429) logService.addSecurityLogWarnEntry('Sign-in refused during a wait: ', login, ' from ', address);
+        if (err.status === 429) logService.addSecurityLogWarnEntry('Sign-in refused during a wait of the address: ', login, ' from ', address);
         throw err;
     }
+    // The password is checked also when the account waits, so that answer takes as long as a wrong password.
     const passwordOk = await verifyPassword(password, user ? user.passwordHash : await getDummyHash());
 
+    if (accountWaits) {
+        // answered like a wrong password and not counted: the wait stays as long as it is (see loginGuard.seen)
+        await loginGuard.seen(account, address);
+        logService.addSecurityLogWarnEntry('Sign-in refused during a wait of the account: ', login, ' from ', address);
+        throw new HttpError(401, 'Invalid username or password');
+    }
     if (!user || !passwordOk || !user.active) {
         await loginGuard.failed(account, address);
         logService.addSecurityLogWarnEntry('Failed login for ', login, ' from ', address);

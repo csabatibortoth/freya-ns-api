@@ -394,9 +394,12 @@ address may fail 5 times, then waits 1 minute, and the wait doubles with each
 further failure up to 15 minutes; one account from all addresses together may
 fail 30 times, then waits 5 minutes (short on purpose, so that somebody who knows
 a user name can not lock its owner out for long); one address may fail 100 times
-for any accounts, then waits 15 minutes. During a wait `POST /auth/login` answers
-429 with `Retry-After`, before the password is checked and the same for every
-user name, also for the right password. A successful sign-in clears the counts of
+for any accounts, then waits 15 minutes. While an address waits, `POST /auth/login`
+answers 429 with `Retry-After`, the same for every user name. While an account
+waits, the sign-in is refused like a wrong password (401, "Invalid username or
+password"), also for the right password, and it takes as long: a waiting account
+looks like any other name, so the waits do not show which names belong to one
+account. A refused try during a wait is not counted. A successful sign-in clears the counts of
 its account. The user name and the e-mail address of an account share one count,
 so switching between them gains nothing. The counts are kept in MongoDB (collection `loginattempts`, hashed
 keys), so several API processes on one database count together. Behind a reverse
