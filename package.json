@@ -1,12 +1,12 @@
 {
   "name": "freya-ns-api",
-  "version": "2.6.1",
+  "version": "2.7.0",
   "description": "",
   "main": "api.js",
   "scripts": {
     "start": "node api.js",
     "dev": "nodemon api.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --require ./test/setup.cjs --test \"test/*.test.js\""
   },
   "repository": {
     "type": "git",
@@ -20,20 +20,19 @@
   "homepage": "https://github.com/csabatibortoth/freya-ns-api",
   "dependencies": {
     "acme-client": "^5.4.0",
-    "bestzip": "^4.0.3",
     "body-parser": "^2.4.0",
     "ejs": "^7.0.2",
     "express": "^5.3.0",
     "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.3",
     "killable": "^1.0.1",
-    "mongoose": "^9.12.1",
+    "mongoose": "^9.13.1",
     "morgan": "^1.12.1",
-    "mssql": "^12.7.14",
-    "njord-ns-server": "github:csabatibortoth/njord-ns-server#2.1.0",
+    "mssql": "^12.8.4",
+    "njord-ns-server": "^2.1.0",
     "node-cron": "^4.6.0",
-    "nodemailer": "^10.5.0",
-    "router": "^2.2.0",
+    "nodemailer": "^10.6.3",
+    "router": "^2.3.0",
     "swagger-ui-express": "^5.0.1",
     "winston": "^3.19.0",
     "winston-daily-rotate-file": "^5.0.0"

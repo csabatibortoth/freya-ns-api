@@ -14,6 +14,9 @@ const READS_OWN_BODY = new Set(['/api/backup/import', '/api/monitoring/queries']
 function createApp() {
     const app = express();
     app.disable('x-powered-by');
+    // The client address (req.ip) is taken from X-Forwarded-For only when it comes from one of these proxies (AES-18).
+    // Not set: the address of the connection; a parent application's setting is kept then.
+    if (config.trustedProxies.length) app.set('trust proxy', config.trustedProxies);
 
     app.use(helmet());
     app.use(morgan(config.type === 'DEV' ? 'dev' : 'combined'));
@@ -72,6 +75,7 @@ function errorHandler(err, req, res, next) {
         details = undefined;
     }
 
+    if (status === 429 && err.retryAfter) res.set('Retry-After', String(err.retryAfter));
     res.status(status).json({ error: message, details });
 }
 

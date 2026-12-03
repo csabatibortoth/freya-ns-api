@@ -133,7 +133,8 @@ const BLOCK_LIST_INPUT = {
     url: {
         type: 'string',
         format: 'uri',
-        description: 'An http or https address of a hosts file, a list of domains, or a list of `||domain^` adblock rules',
+        description: 'An http or https address of a hosts file, a list of domains, or a list of `||domain^` adblock rules. It is downloaded from a public address only (see FREYA_BLOCKLIST_ALLOW_NETWORKS). '
+            + 'A user outside FREYA_DNS_WRITE_ROLES gets only its scheme and host (`https://example.com/…`): an address can hold a download token.',
         example: 'https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts',
     },
     description: { type: 'string', maxLength: 500 },
@@ -636,13 +637,16 @@ const paths = {
         post: {
             tags: ['Authentication'],
             summary: 'Log in',
-            description: 'The only endpoint that can be used without a token. Answers with the token for all the others.',
+            description: 'The only endpoint that can be used without a token. Answers with the token for all the others. '
+                + 'Failed sign-ins are limited (see the README, Sign-in protection): while an account waits, the answer is the 401 of a wrong password, also for the right one; '
+                + 'while an address waits (too many failures for any accounts), the answer is 429 with Retry-After.',
             security: [],
             requestBody: body(ref('Credentials')),
             responses: {
                 200: ok('The token and the user', ref('Login')),
                 400: ERRORS[400],
-                401: error('Invalid username or password'),
+                401: error('Invalid username or password (also while the account waits)'),
+                429: error('Too many failed sign-ins from this address; the Retry-After header says when to try again'),
             },
         },
     },
@@ -792,7 +796,7 @@ const paths = {
             summary: 'List block lists',
             parameters: [
                 ...PAGING,
-                search('the name, the url and the description'),
+                search('the name, the url and the description (the url only for the roles in FREYA_DNS_WRITE_ROLES)'),
                 ACTIVE,
                 queryParam('status', { type: 'string', enum: ['pending', 'ok', 'error'] }, 'Only the lists of this status'),
                 sortParam(['name', 'url', 'active', 'status', 'entryCount', 'refreshedAt', 'createdAt', 'updatedAt'], 'name'),

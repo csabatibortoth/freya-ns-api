@@ -72,7 +72,7 @@ module.exports = Object.freeze({
     acmeDnsWait: number(env.FREYA_ACME_DNS_WAIT, 120),
     // letsencrypt: where the account key, the private key and the certificate are kept.
     acmeFolder: env.FREYA_ACME_FOLDER || 'sslcert/letsencrypt',
-    version: '2.6.1',
+    version: '2.7.0',
     type: env.FREYA_TYPE || 'DEV',
 
     modelServerType: 'MNG',
@@ -89,6 +89,9 @@ module.exports = Object.freeze({
     basicLogFolder: env.FREYA_LOG_FOLDER || 'services/logService/logs',
 
     authEnabled: bool(env.FREYA_AUTH_ENABLED, true),
+    // Proxies in front of the API whose X-Forwarded-For is believed, comma separated addresses or networks
+    // (e.g. 127.0.0.1, 10.0.0.0/8). Empty: the address of the connection is the client (AES-18).
+    trustedProxies: String(env.FREYA_TRUSTED_PROXIES ?? '').split(',').map((item) => item.trim()).filter(Boolean),
 
     // Roles that may change zones, records and the blocking, comma separated. Every signed-in user may read them.
     dnsWriteRoles: roles(env.FREYA_DNS_WRITE_ROLES || 'admin'),
@@ -97,6 +100,9 @@ module.exports = Object.freeze({
     blockListRefreshCron: env.FREYA_BLOCKLIST_REFRESH_CRON ?? '0 4 * * *',
     // A download that is larger than this is refused.
     blockListMaxSizeMb: Number(env.FREYA_BLOCKLIST_MAX_SIZE_MB) || 64,
+    // Block lists are downloaded from public addresses only (AES-24). Networks of the own LAN that may serve them too,
+    // comma separated, e.g. 192.168.2.0/24, fd00::/8. Empty: none.
+    blockListAllowNetworks: env.FREYA_BLOCKLIST_ALLOW_NETWORKS ?? '',
 
     // Roles that may use the monitoring: record and read the queries, the clients and the metrics.
     // The queries show what every client looks up, so this is not open to every signed-in user.

@@ -9,6 +9,7 @@ const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
 const { parseBlockList } = require('./listParser');
+const { safeDownload, addressForLog } = require('./safeDownload');
 
 const SORTABLE = new Set(['name', 'url', 'active', 'status', 'entryCount', 'refreshedAt', 'createdAt', 'updatedAt']);
 const STATUSES = BlockList.schema.path('status').enumValues;
@@ -22,6 +23,9 @@ const refreshing = new Map();
 
 // What the API answers with: the stored list, and whether it is being downloaded right now.
 const present = (list) => ({ ...list, refreshing: refreshing.has(list.id) });
+// The address of a list can hold a secret (a download token in its path or query): only who may change the lists sees
+// it whole; everybody else gets the scheme and the host (AES-24 review).
+const forReader = (list, showUrl) => (showUrl ? list : { ...list, url: addressForLog(list.url) });
 
 async function findList(id) {
     if (!mongoose.isValidObjectId(id)) throw notFound();
@@ -48,32 +52,17 @@ function parseUrl(value) {
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.href.length > 2048) {
         throw dnsData.invalid({ url: 'url must be an http or https address, e.g. https://example.com/hosts' });
     }
+    if (url.username || url.password) throw dnsData.invalid({ url: 'url must not hold a user name or password' });
     return url.href;
 }
 
-async function download(url) {
-    let response;
-    try {
-        response = await fetch(url, {
-            headers: { accept: 'text/plain, */*' },
-            signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-        });
-        if (!response.ok) throw new Error(`The server answered with status ${response.status}`);
-
-        const maxSize = config.blockListMaxSizeMb * 1024 * 1024;
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of response.body) {
-            size += chunk.length;
-            if (size > maxSize) throw new Error(`The list is larger than ${config.blockListMaxSizeMb} MB`);
-            chunks.push(chunk);
-        }
-        return Buffer.concat(chunks).toString('utf8');
-    } catch (err) {
-        if (err.name === 'TimeoutError') throw new Error(`The download took longer than ${DOWNLOAD_TIMEOUT_MS / 1000} seconds`);
-        // fetch reports a network failure as "fetch failed", with the reason in the cause.
-        throw new Error(err.cause?.message || err.message);
-    }
+// The download is guarded against requests into the own network, redirects, slow servers and size (AES-24)
+function download(url) {
+    return safeDownload(url, {
+        maxMb: config.blockListMaxSizeMb,
+        allowNetworks: config.blockListAllowNetworks,
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    });
 }
 
 function* batches(items) {
@@ -117,7 +106,7 @@ async function runRefresh(id) {
         );
     } catch (err) {
         outcome = { status: 'error', lastError: err.message };
-        logService.addErrorLogErrorEntry('Block list refresh failed: ', list.name, ' (', list.url, ') - ', err.message);
+        logService.addErrorLogErrorEntry('Block list refresh failed: ', list.name, ' (', addressForLog(list.url), ') - ', String(err.message).slice(0, 300));
     }
 
     const updated = await BlockList.findOneAndUpdate({ _id: list._id }, outcome, { returnDocument: 'after' }).lean();
@@ -167,7 +156,9 @@ async function refreshAllInBackground() {
 }
 
 // query: { page, limit, q, active, status, sort } - sort is a field name, prefixed with "-" for descending.
-async function listLists(query = {}) {
+// showUrl: false for a user who may not change the lists: the addresses are shortened, and q does not search them
+// (a search in the address would let a reader guess a token in it one character at a time).
+async function listLists(query = {}, { showUrl = true } = {}) {
     const filter = {};
     if (query.active !== undefined) filter.active = parseBoolean(query.active, 'active');
     if (query.status !== undefined) {
@@ -176,15 +167,15 @@ async function listLists(query = {}) {
     }
     if (typeof query.q === 'string' && query.q.trim()) {
         const pattern = new RegExp(escapeRegex(query.q.trim()), 'i');
-        filter.$or = [{ name: pattern }, { url: pattern }, { description: pattern }];
+        filter.$or = showUrl ? [{ name: pattern }, { url: pattern }, { description: pattern }] : [{ name: pattern }, { description: pattern }];
     }
 
-    const toPublic = (list) => present(BlockList.toPublic(list));
+    const toPublic = (list) => forReader(present(BlockList.toPublic(list)), showUrl);
     return findPage(BlockList, filter, parsePaging(query), parseSort(query, SORTABLE, 'name'), toPublic);
 }
 
-async function getList(id) {
-    return present((await findList(id)).toJSON());
+async function getList(id, { showUrl = true } = {}) {
+    return forReader(present((await findList(id)).toJSON()), showUrl);
 }
 
 // The domains of a list. query: { page, limit, q } - q is a part of the domain.
@@ -210,7 +201,7 @@ async function createList(data, actor) {
     if (data.active !== undefined) list.active = dnsData.parseActive(data.active);
 
     await list.save();
-    logService.addInfoLogBasicInfoEntry('Block list created: ', list.name, ' (', list.url, ') by ', actor?.username);
+    logService.addInfoLogBasicInfoEntry('Block list created: ', list.name, ' (', addressForLog(list.url), ') by ', actor?.username);
     refreshInBackground(list.id);
     return present(list.toJSON());
 }

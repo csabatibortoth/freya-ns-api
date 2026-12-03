@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.6.1. It is the administrative
+Management API for the Freya DNS server, version 2.7.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -112,9 +112,11 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_ADMIN_USER` / `FREYA_ADMIN_EMAIL` / `FREYA_ADMIN_PWD` | `admin` / `admin@localhost` / random | The admin account created on first start |
 | `FREYA_LOGGING_ENABLED` / `FREYA_LOG_FOLDER` | `true` / `services/logService/logs` | File logging |
 | `FREYA_AUTH_ENABLED` | `true` | Set to `false` to skip token checks. For local development only: every request is then treated as an admin |
+| `FREYA_TRUSTED_PROXIES` | (empty) | Proxies in front of the API whose `X-Forwarded-For` is believed, comma separated addresses or networks (e.g. `127.0.0.1, 10.0.0.0/8`). Empty: the address of the connection is the client. It decides which address the limits of failed sign-ins count |
 | `FREYA_DNS_WRITE_ROLES` | `admin` | Roles that may change zones, records and the blocking, comma separated, e.g. `admin,user`. Every signed-in user may read them |
 | `FREYA_BLOCKLIST_REFRESH_CRON` | `0 4 * * *` | When the block lists are downloaded again, as a cron expression. Set it to an empty value to download only on request |
 | `FREYA_BLOCKLIST_MAX_SIZE_MB` | `64` | A block list that is larger than this is refused |
+| `FREYA_BLOCKLIST_ALLOW_NETWORKS` | (empty) | Block lists are downloaded from public addresses only. Networks of your own LAN that may serve lists too, comma separated, e.g. `192.168.2.0/24, fd00::/8` |
 | `FREYA_DOCS_ENABLED` | `true` | Set to `false` to switch off the Swagger UI at `/api/docs` |
 | `FREYA_MONITORING_ROLES` | `admin` | Roles that may record and read the queries, the clients and the metrics, comma separated |
 | `FREYA_QUERY_LOG_RETENTION_DAYS` | `30` | How long a recorded query is kept. `0`: the queries are counted, but not stored |
@@ -387,6 +389,22 @@ send the token with every request as `Authorization: Bearer <token>`.
 Every endpoint requires signing in, except `POST /auth/login`. Without a valid
 token the answer is 401, also for a path that does not exist.
 
+Failed sign-ins are limited, within a window of 15 minutes: one account from one
+address may fail 5 times, then waits 1 minute, and the wait doubles with each
+further failure up to 15 minutes; one account from all addresses together may
+fail 30 times, then waits 5 minutes (short on purpose, so that somebody who knows
+a user name can not lock its owner out for long); one address may fail 100 times
+for any accounts, then waits 15 minutes. While an address waits, `POST /auth/login`
+answers 429 with `Retry-After`, the same for every user name. While an account
+waits, the sign-in is refused like a wrong password (401, "Invalid username or
+password"), also for the right password, and it takes as long: a waiting account
+looks like any other name, so the waits do not show which names belong to one
+account. A refused try during a wait is not counted. A successful sign-in clears the counts of
+its account. The user name and the e-mail address of an account share one count,
+so switching between them gains nothing. The counts are kept in MongoDB (collection `loginattempts`, hashed
+keys), so several API processes on one database count together. Behind a reverse
+proxy set `FREYA_TRUSTED_PROXIES`, or every client counts as the proxy.
+
 The API is described in OpenAPI 3: `/api/docs` shows it with Swagger UI, and
 `/api/docs/openapi.json` serves it for other tools. These two hold no data and
 are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
@@ -607,7 +625,10 @@ curl -X POST http://localhost:45451/api/blocking/lists \
 ```
 
 The answer comes at once, with the status `pending`; the list is downloaded in
-the background. Read the list again to see how it went:
+the background. Read the list again to see how it went. The whole `url` is shown
+only to the roles in `FREYA_DNS_WRITE_ROLES`, because an address can hold a
+download token; other users get its scheme and host (`https://raw.githubusercontent.com/…`),
+and their `q` searches names and descriptions only. The logs show the short form too.
 
 ```
 {
@@ -651,6 +672,14 @@ Rules worth knowing:
 
 - The active lists are downloaded again on the schedule of
   `FREYA_BLOCKLIST_REFRESH_CRON`, every day at 04:00 by default.
+- A list is downloaded from a public address only: when its name resolves to
+  a private, loopback, link-local, multicast or reserved address (also in
+  IPv6 or IPv4-mapped form), or one of its addresses does, the download is
+  refused, unless that network is in `FREYA_BLOCKLIST_ALLOW_NETWORKS`. The
+  connection goes to the address that was checked. Only `http` and `https`,
+  no user name or password in the address, at most 3 redirects (each one
+  checked again), 10 seconds to connect, 60 seconds for the whole download,
+  and the size limit counts the bytes after decompression.
 - A download only writes what changed, so a domain that stays on the list is
   blocked without a gap.
 - A download that fails, or that holds no domains, keeps the domains the list
@@ -1050,6 +1079,27 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.7.0
+
+#### Security
+
+- **Sign-in limits.** Failed sign-ins are counted per account from one address (5 free, then a wait from 1 minute that doubles up to 15), per account from all addresses (30, then 5 minutes) and per address (100, then 15 minutes), in MongoDB (new collection `loginattempts`, hashed keys). The user name and the e-mail address of an account share one count. While an account waits, the sign-in is refused like a wrong password, also for the right one and in the same time, so the waits do not show which accounts exist or which names belong together; while an address waits, the answer is 429 with `Retry-After`. See [Authentication](#authentication).
+- **Behind a reverse proxy** set `FREYA_TRUSTED_PROXIES` (addresses or networks): only then is `X-Forwarded-For` believed. Without it every client counts as the proxy's address.
+- **Block lists are downloaded safely.** Only `http`/`https`, from public addresses only (checked on every redirect, the connection goes to the address that was checked), at most 3 redirects, a time limit, and the size limit also counts what a compressed answer unpacks to. A list served from your own network needs `FREYA_BLOCKLIST_ALLOW_NETWORKS`. An address with a user name or password is refused.
+- **Block-list addresses can hold a token:** the logs show only the scheme and host, and users outside `FREYA_DNS_WRITE_ROLES` get the short form (`https://example.com/…`) and can not search in the address. See [Block lists](#block-lists).
+- **Dependencies:** node-forge 1.4.4, mongoose 9.13.1, mssql 12.8.4, nodemailer 10.6.3, router 2.3.0; `njord-ns-server` now comes from the npm registry (no git dependency); `bestzip` (unused) removed. `npm audit --omit=dev`: 0.
+
+#### Upgrading
+
+- An installation that reads block lists from the LAN must set `FREYA_BLOCKLIST_ALLOW_NETWORKS` (e.g. `192.168.2.0/24`), or those lists fail to download with "not a public address".
+- Behind a reverse proxy, set `FREYA_TRUSTED_PROXIES`, or the sign-in limits count all clients as one address.
+- Read-only API clients that used the `url` of a block list get only its scheme and host now.
+
+#### Changed
+
+- The repository no longer carries `node_modules`: `npm install` brings them. The published npm package never did.
+- Tests run on Gitea Actions with MongoDB and report `npm audit` of the production dependencies; the logs of a test run go to the temp folder.
 
 ### 2.6.1
 

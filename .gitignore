@@ -1,1 +1,4 @@
 sslcert/
+node_modules/
+# the logs of a run from this folder (the default log folder is relative to the package)
+services/logService/logs/
