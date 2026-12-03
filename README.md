@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.7.0. It is the administrative
+Management API for the Freya DNS server, version 2.8.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1132,6 +1132,21 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.8.0
+
+#### New
+
+- **Audit trail** (AES-22). Every change is written to `auditevents` BEFORE it is made, as pending, and gets its outcome afterwards (ok, denied, failed; unknown when the server stopped in between). If the event can not be written, the change is refused with 503 and nothing is changed. Changes of the server itself (the first admin, the scheduled block-list downloads and certificate renewals) are audited the same way. Sign-ins and sign-outs are recorded without blocking them, bounded per address and per minute. No secret and no value of a DNS record is stored. `GET /api/audit` for the roles of `FREYA_AUDIT_ROLES` (admin); kept `FREYA_AUDIT_RETENTION_DAYS` (365). See [Audit trail](#audit-trail).
+- **Roles admin, editor, reader** and **zone access per user** (AES-21): `allZones` (none, read, edit) and grants of single zones; default deny for new users; a zone a user may not read is 404 and not in their lists; the standalone records and the blocking need access to every zone. Every route has a rule, and a test fails for a route without one. See [Users](#users).
+- **Last-admin guard** that holds when two servers or an import change admins at the same time (`authguards`): the last admin can not be removed, demoted or deactivated. A change cut short shows the user with `adminPending` (acts as a reader until saved again).
+
+#### Upgrading
+
+- Nothing to do. At the first start: users with role `user` become `reader` (audited `user.migrate`), and every user of the older version keeps exactly the zone access they had (read everything; edit for the roles of `FREYA_DNS_WRITE_ROLES`). `user` is still accepted as the name of `reader` in the API and the role settings.
+- **New users created after the update see no zone** until an admin gives them access (`allZones` or `zones`).
+- An admin can not change their own role any more; a change of a user's role signs that user out.
+- A client that matched `role === 'user'` sees `reader` now.
 
 ### 2.7.0
 
