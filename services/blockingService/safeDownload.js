@@ -201,10 +201,13 @@ async function safeDownload(address, options) {
 }
 
 /** The address without user name, password and query, for the log. */
+// Only the scheme and the host: a path, a query or a fragment can carry a secret (a token in the path of a
+// download link), so none of them is written to a log (AES-24). "/…" shows that there was more.
 function addressForLog(address) {
     try {
         const url = new URL(address);
-        return `${url.protocol}//${url.host}${url.pathname}`;
+        const more = url.pathname.length > 1 || url.search || url.hash ? '/…' : '';
+        return `${url.protocol}//${url.host}${more}`;
     } catch {
         return '(not an address)';
     }

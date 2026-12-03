@@ -196,7 +196,7 @@ async function createList(data, actor) {
     if (data.active !== undefined) list.active = dnsData.parseActive(data.active);
 
     await list.save();
-    logService.addInfoLogBasicInfoEntry('Block list created: ', list.name, ' (', list.url, ') by ', actor?.username);
+    logService.addInfoLogBasicInfoEntry('Block list created: ', list.name, ' (', addressForLog(list.url), ') by ', actor?.username);
     refreshInBackground(list.id);
     return present(list.toJSON());
 }

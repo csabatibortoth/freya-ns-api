@@ -125,7 +125,9 @@ test('time: a server that does not finish within the deadline is left with a cle
     } finally { await site.close(); }
 });
 
-test('a wrong FREYA_BLOCKLIST_ALLOW_NETWORKS says which setting is wrong; the log shows no password and no query', async () => {
+test('a wrong FREYA_BLOCKLIST_ALLOW_NETWORKS says which setting is wrong; the log shows only the scheme and the host', async () => {
     await assert.rejects(safeDownload('http://lists.test/hosts', { maxMb: 1, allowNetworks: 'lan' }), /FREYA_BLOCKLIST_ALLOW_NETWORKS/);
-    assert.equal(addressForLog('https://u:p@lists.example/hosts?token=abc'), 'https://lists.example/hosts');
+    assert.equal(addressForLog('https://u:p@lists.example/hosts?token=abc'), 'https://lists.example/…');
+    assert.equal(addressForLog('https://lists.example/dl/s3cr3t-token/hosts.txt#x'), 'https://lists.example/…', 'no part of the path');
+    assert.equal(addressForLog('https://lists.example:8443/'), 'https://lists.example:8443');
 });
