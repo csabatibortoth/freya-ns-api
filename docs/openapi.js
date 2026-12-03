@@ -193,6 +193,8 @@ const schemas = {
             email: { type: 'string', format: 'email' },
             displayName: { type: 'string' },
             role: { type: 'string', enum: ['admin', 'editor', 'reader'] },
+            allZones: { type: 'string', enum: ['none', 'read', 'edit'], description: 'What the user may do in every zone' },
+            zones: { type: 'array', description: 'Grants of single zones', items: { type: 'object', properties: { zone: ID, rights: { type: 'string', enum: ['read', 'edit'] } } } },
             adminPending: { type: 'boolean', description: 'An admin change that was cut short: acts as a reader until the user is saved again' },
             active: { type: 'boolean' },
             lastLoginAt: { type: 'string', format: 'date-time', nullable: true },

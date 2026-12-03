@@ -29,6 +29,13 @@ const userSchema = new mongoose.Schema(
         displayName: { type: String, trim: true, maxlength: 100, default: '' },
         role: { type: String, enum: ROLES, default: 'reader', set: roleName },
         active: { type: Boolean, default: true },
+        // The zones (AES-21): allZones is what the user may do in every zone, zones the grants of single zones. Default
+        // deny: a new user may see no zone until an admin grants it. An admin may do everything by the role.
+        allZones: { type: String, enum: ['none', 'read', 'edit'], default: 'none' },
+        zones: {
+            type: [{ _id: false, zone: { type: mongoose.Schema.Types.ObjectId, ref: 'Zone', required: true }, rights: { type: String, enum: ['read', 'edit'], required: true } }],
+            default: [],
+        },
         passwordHash: { type: String, required: true, select: false },
         // Bumped whenever existing tokens must stop working (password change, logout everywhere).
         tokenVersion: { type: Number, default: 0 },

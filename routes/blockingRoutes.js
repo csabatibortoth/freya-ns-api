@@ -1,7 +1,6 @@
 const express = require('express');
 
-const config = require('../config/config');
-const { requireRole } = require('../services/authService/authService');
+const { can, requireCan } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const blockingService = require('../services/blockingService/blockingService');
 const blockListService = require('../services/blockingService/blockListService');
@@ -10,11 +9,12 @@ const blockRuleService = require('../services/blockingService/blockRuleService')
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
 // Every signed-in user may read the blocking; only these roles may change it.
-const canWrite = requireRole(...config.dnsWriteRoles);
+const canWrite = requireCan('global.edit');
+const canRead = requireCan('global.read');
 // The address of a block list can hold a token: only who may change the lists sees it whole (AES-24 review).
-const showUrl = (req) => ({ showUrl: config.dnsWriteRoles.includes(req.user?.role) });
+const showUrl = (req) => ({ showUrl: can(req.user, 'global.edit') });
 
-router.get('/settings', async (req, res) => {
+router.get('/settings', canRead, async (req, res) => {
     res.json(await blockingService.getSettings());
 });
 
@@ -22,11 +22,11 @@ router.patch('/settings', audited('blocking.settings.update', { kind: 'blocking'
     res.json(await blockingService.updateSettings(req.body, req.user));
 });
 
-router.get('/check', async (req, res) => {
+router.get('/check', canRead, async (req, res) => {
     res.json(await blockingService.check(req.query.domain));
 });
 
-router.get('/lists', async (req, res) => {
+router.get('/lists', canRead, async (req, res) => {
     res.json(await blockListService.listLists(req.query, showUrl(req)));
 });
 
@@ -43,7 +43,7 @@ router.post('/lists/refresh', audited('blocklist.refresh', { kind: 'blocklist' }
     res.status(202).json({ started });
 });
 
-router.get('/lists/:listId', async (req, res) => {
+router.get('/lists/:listId', canRead, async (req, res) => {
     res.json(await blockListService.getList(req.params.listId, showUrl(req)));
 });
 
@@ -64,11 +64,11 @@ router.post('/lists/:listId/refresh', audited('blocklist.refresh', { kind: 'bloc
     res.json(list);
 });
 
-router.get('/lists/:listId/entries', async (req, res) => {
+router.get('/lists/:listId/entries', canRead, async (req, res) => {
     res.json(await blockListService.listEntries(req.params.listId, req.query));
 });
 
-router.get('/rules', async (req, res) => {
+router.get('/rules', canRead, async (req, res) => {
     res.json(await blockRuleService.listRules(req.query));
 });
 
@@ -77,7 +77,7 @@ router.post('/rules', audited('blockrule.create', { kind: 'blockrule' }), canWri
     res.status(201).location(`${req.baseUrl}/rules/${rule.id}`).json(rule);
 });
 
-router.get('/rules/:ruleId', async (req, res) => {
+router.get('/rules/:ruleId', canRead, async (req, res) => {
     res.json(await blockRuleService.getRule(req.params.ruleId));
 });
 

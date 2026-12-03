@@ -11,10 +11,30 @@ const adminGuard = require('./adminGuard');
 
 const SORTABLE = new Set(['username', 'email', 'displayName', 'role', 'active', 'createdAt', 'updatedAt', 'lastLoginAt']);
 const SELF_EDITABLE = ['email', 'displayName'];
-const ADMIN_EDITABLE = [...SELF_EDITABLE, 'username', 'role', 'active'];
+const ADMIN_EDITABLE = [...SELF_EDITABLE, 'username', 'role', 'active', 'allZones', 'zones'];
 
 const isAdmin = (actor) => actor?.role === 'admin';
 const notFound = () => new HttpError(404, 'User not found');
+
+// The zone grants of a user (AES-21): [{ zone: <id>, rights: 'read' | 'edit' }], every zone at most once, and only
+// zones that exist.
+async function parseGrants(zones) {
+    if (!Array.isArray(zones)) throw new HttpError(400, 'zones must be a list of { zone, rights }');
+    const seen = new Set();
+    const grants = zones.map((grant) => {
+        const zone = String(grant?.zone ?? '');
+        if (!mongoose.isValidObjectId(zone) || !['read', 'edit'].includes(grant?.rights)) {
+            throw new HttpError(400, 'zones must be a list of { zone: <zone id>, rights: "read" or "edit" }');
+        }
+        if (seen.has(zone)) throw new HttpError(400, `zone ${zone} is granted twice`);
+        seen.add(zone);
+        return { zone, rights: grant.rights };
+    });
+    const Zone = require('../../model/mongoDB/zoneModel');
+    const found = await Zone.countDocuments({ _id: { $in: [...seen] } });
+    if (found !== seen.size) throw new HttpError(400, 'zones names a zone that does not exist');
+    return grants;
+}
 
 function assertId(id) {
     if (!mongoose.isValidObjectId(id)) throw notFound();
@@ -72,6 +92,8 @@ async function createUser(data = {}) {
         displayName: data.displayName,
         role: data.role,
         active: data.active,
+        allZones: data.allZones,
+        zones: data.zones === undefined ? undefined : await parseGrants(data.zones),
         passwordHash: await authService.hashPassword(data.password),
     });
     // an admin is counted after their document exists (AES-21)
@@ -96,7 +118,7 @@ async function updateUser(id, data = {}, actor) {
     if (!user) throw notFound();
 
     const before = { role: user.role, active: user.active };
-    user.set(data);
+    user.set(data.zones === undefined ? data : { ...data, zones: await parseGrants(data.zones) });
     if (actor?.id === id && user.role !== before.role) throw new HttpError(403, 'You can not change your own role');
     if (user.role !== before.role || user.active !== before.active) user.tokenVersion += 1; // its sessions end
 
@@ -142,7 +164,8 @@ async function deleteUser(id, actor) {
 }
 
 // At start-up, before the first admin (AES-21): the "user" role of older versions becomes "reader" (audited as the
-// server), and the last-admin guard counts the active admins.
+// server); once, the users of an older version get the zone access they had (every signed-in user read every zone,
+// the roles of FREYA_DNS_WRITE_ROLES changed them); and the last-admin guard counts the active admins.
 async function prepareRoles() {
     const old = await User.collection.countDocuments({ role: 'user' });
     if (old) {
@@ -154,7 +177,33 @@ async function prepareRoles() {
         );
         logService.addSecurityLogInfoEntry('Users with role user are now readers: ', old);
     }
+    await migrateZoneAccess();
     await adminGuard.seed();
+}
+
+const ZONE_ACCESS_MIGRATION = 'zone-access-v1';
+
+// One time, recorded in migrations: a user without allZones (of an older version) keeps exactly the access they had.
+async function migrateZoneAccess() {
+    const migrations = mongoose.connection.collection('migrations');
+    if (await migrations.findOne({ _id: ZONE_ACCESS_MIGRATION })) return;
+    if (!(await User.collection.countDocuments({ allZones: { $exists: false } }))) {
+        await migrations.updateOne({ _id: ZONE_ACCESS_MIGRATION }, { $setOnInsert: { at: new Date() } }, { upsert: true });
+        return; // nothing to keep (a new installation)
+    }
+    const writers = config.dnsWriteRoles;
+    const auditService = require('../auditService/auditService');
+    await auditService.run(
+        'user.migrate', { target: { kind: 'user', name: 'every user of an older version' }, details: { reason: 'zone access kept as it was' } },
+        async () => {
+            const missing = { allZones: { $exists: false } };
+            const edit = await User.collection.updateMany({ ...missing, $or: [{ role: 'admin' }, { role: { $in: writers } }] }, { $set: { allZones: 'edit', zones: [] } });
+            const read = await User.collection.updateMany(missing, { $set: { allZones: 'read', zones: [] } });
+            await migrations.updateOne({ _id: ZONE_ACCESS_MIGRATION }, { $setOnInsert: { at: new Date() } }, { upsert: true });
+            return { edit: edit.modifiedCount, read: read.modifiedCount };
+        },
+        { details: (result) => ({ users: result.edit + result.read }) }
+    );
 }
 
 // Makes a fresh installation usable: without any user nobody could log in to create one.

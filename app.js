@@ -31,7 +31,7 @@ function createApp() {
 
     // Everything below this line requires signing in, including the paths that do not exist.
     router.use(authenticate);
-    router.get('/', (req, res) => {
+    router.get('/', require('./services/authService/access').signedIn, (req, res) => {
         res.json({
             message: `Welcome to ${config.serverName} server by ${config.companyName}!`,
             version: config.version,

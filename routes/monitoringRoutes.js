@@ -11,7 +11,9 @@ const router = express.Router();
 const allowed = requireRole(...config.monitoringRoles);
 // Reads are checked here for the whole router; a change is checked in its route, after its audit event is written,
 // so that a refused change is in the audit trail too.
-router.use((req, res, next) => (['GET', 'HEAD'].includes(req.method) ? allowed(req, res, next) : next()));
+const readsAllowed = (req, res, next) => (['GET', 'HEAD'].includes(req.method) ? allowed(req, res, next) : next());
+readsAllowed.authorizes = allowed.authorizes; // for the route inventory test: it checks the reads of every route below
+router.use(readsAllowed);
 
 router.get('/metrics', async (req, res) => {
     res.json(await monitoringService.getMetrics(req.query));

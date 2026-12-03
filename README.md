@@ -447,6 +447,17 @@ Rules worth knowing:
   it is always one of `FREYA_DNS_WRITE_ROLES`) and `reader`. New users get `reader` unless stated otherwise.
   `user`, the role of older versions, is a `reader`: such users are changed at start-up (an audited
   `user.migrate`), and the API still accepts `user` as the name of `reader`.
+- What a user may see and change of the zones is set by an admin, on the user (default deny: a new user sees no
+  zone until it is granted):
+  - `allZones`: `none`, `read` or `edit` - in every zone;
+  - `zones`: `[{ "zone": "<zone id>", "rights": "read" | "edit" }]` - in single zones.
+
+  Changing needs, besides `edit`, a role of `FREYA_DNS_WRITE_ROLES` (`editor` is always one). The standalone
+  records and the blocking belong to no zone: reading them needs `allZones` `read`, changing them, creating and
+  deleting zones `allZones` `edit`. A zone a user may not read is answered as not found, and is not in their lists.
+  An admin may do everything, by the role. Users of an older version keep the access they had (once, at start-up:
+  `read` for every user, `edit` for the roles of `FREYA_DNS_WRITE_ROLES`). An export carries the grants by zone
+  name, and an import gives them back by name.
 - Passwords must be 8 to 128 characters long.
 - An admin can not change their own role.
 - The last admin can not be deleted, demoted or deactivated, also not by two changes at the same time (from two

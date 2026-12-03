@@ -96,10 +96,11 @@ withDb('start-up: role user becomes reader (audited as the server), and the acti
     await userService.prepareRoles();
     assert.equal((await User.findOne({ username: 'bob' }).lean()).role, 'reader');
     assert.deepEqual(await adminGuard.counted(), [ada]);
-    const [event] = await AuditEvent.find({ action: 'user.migrate' }).lean();
+    const [event] = await AuditEvent.find({ action: 'user.migrate', 'details.reason': 'role user is now reader' }).lean();
     assert.deepEqual([event.outcome, event.actor.via, event.details.users], ['ok', 'system', 1]);
+    const migrated = await AuditEvent.countDocuments({ action: 'user.migrate' });
     await userService.prepareRoles(); // again: nothing more to do
-    assert.equal(await AuditEvent.countDocuments({ action: 'user.migrate' }), 1);
+    assert.equal(await AuditEvent.countDocuments({ action: 'user.migrate' }), migrated);
 });
 
 for (const change of ['demote', 'deactivate', 'delete']) {

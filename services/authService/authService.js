@@ -112,7 +112,7 @@ async function authenticate(req, res, next) {
     }
 
     // Looked up on every request so that deleted, deactivated or re-keyed users lose access immediately.
-    const user = await User.findById(payload.sub).select('username role active tokenVersion').lean();
+    const user = await User.findById(payload.sub).select('username role active tokenVersion allZones zones').lean();
     if (!user || !user.active || user.tokenVersion !== payload.tv) {
         throw new HttpError(401, 'Authentication token is no longer valid');
     }
@@ -120,7 +120,7 @@ async function authenticate(req, res, next) {
     // an admin only when the last-admin guard counts them too (AES-21): a change cut short fails closed, as a reader
     let role = user.role;
     if (role === 'admin' && !(await require('../userService/adminGuard').isCounted(user._id))) role = 'reader';
-    req.user = { id: String(user._id), username: user.username, role };
+    req.user = { id: String(user._id), username: user.username, role, allZones: user.allZones, zones: user.zones ?? [] };
     next();
 }
 

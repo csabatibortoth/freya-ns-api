@@ -73,8 +73,12 @@ async function exportBlocking() {
 
 async function exportUsers() {
     const users = await User.find().select('+passwordHash').sort({ username: 1 }).lean();
-    return users.map(({ username, email, displayName, role, active, passwordHash }) => ({
+    // the zone grants by the zone's NAME (AES-21): the ids differ on another server
+    const names = new Map((await Zone.find().select('name').lean()).map((zone) => [String(zone._id), zone.name]));
+    return users.map(({ username, email, displayName, role, active, passwordHash, allZones, zones }) => ({
         username, email, displayName, role, active, passwordHash,
+        allZones: allZones ?? 'none',
+        zones: (zones ?? []).filter((grant) => names.has(String(grant.zone))).map((grant) => ({ zone: names.get(String(grant.zone)), rights: grant.rights })),
     }));
 }
 
@@ -259,7 +263,15 @@ class Import {
             throw new HttpError(400, 'passwordHash must be the password hash of an export');
         }
         const username = typeof item.username === 'string' ? item.username.trim().toLowerCase() : item.username;
-        const fields = pick(item, ['email', 'displayName', 'role', 'active', 'passwordHash']);
+        const fields = pick(item, ['email', 'displayName', 'role', 'active', 'passwordHash', 'allZones']);
+        // an export of an older version has no zone access: as when they were migrated (AES-21)
+        if (fields.allZones === undefined) fields.allZones = User.roleName(fields.role) === 'admin' || config.dnsWriteRoles.includes(User.roleName(fields.role)) ? 'edit' : 'read';
+        // zone grants by name; a zone that is not here is left out
+        if (Array.isArray(item.zones)) {
+            const wanted = item.zones.filter((grant) => typeof grant?.zone === 'string' && ['read', 'edit'].includes(grant.rights));
+            const ids = new Map((await Zone.find({ name: { $in: wanted.map((grant) => grant.zone) } }).select('name').lean()).map((zone) => [zone.name, zone._id]));
+            fields.zones = wanted.filter((grant) => ids.has(grant.zone)).map((grant) => ({ zone: ids.get(grant.zone), rights: grant.rights }));
+        }
         const adminGuard = require('../userService/adminGuard');
 
         const found = typeof username === 'string' ? await User.findOne({ username }) : null;

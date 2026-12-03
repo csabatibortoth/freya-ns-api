@@ -28,7 +28,7 @@ const PENDING_FOR = 2 * MINUTE;
 const MAX_DETAILS = 2048;
 const SIGN_IN_LIMITS = { address: 20, total: 200 };
 // Fields whose values are stored: none of them can hold a secret or the data of a DNS record.
-const VALUE_FIELDS = new Set(['ttl', 'type', 'active', 'enabled', 'role', 'name', 'username', 'mode', 'include', 'existing']);
+const VALUE_FIELDS = new Set(['ttl', 'type', 'active', 'enabled', 'role', 'name', 'username', 'mode', 'include', 'existing', 'allZones', 'rights']);
 const FIELD_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const digest = (...parts) => crypto.createHash('sha256').update(parts.join('\0')).digest('hex');
