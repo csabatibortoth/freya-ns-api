@@ -130,6 +130,8 @@ async function deleteRecord(zoneId, recordId, actor) {
     await record.deleteOne();
     if (record.zone) await zoneService.bumpSerial(record.zone);
     logService.addInfoLogBasicInfoEntry('DNS record deleted: ', describe(record), ' by ', actor?.username);
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: `${record.name} (${record.type})` };
 }
 
 module.exports = {

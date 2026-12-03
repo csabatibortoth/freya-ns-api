@@ -158,6 +158,8 @@ withDb('changes are audited with actor, action, target and outcome; no secret an
     assert.deepEqual(changes[5].details.body.fields, ['currentPassword', 'newPassword']);
     assert.equal(changes[5].details.body.values, undefined);
     assert.equal(changes[7].target.id, zone.body.id);
+    assert.equal(changes[7].target.name, 'audit.test', 'a deleted zone is named');
+    assert.match(changes[6].target.name, /\(TXT\)$/, 'a deleted record is named by name and type, never its data');
 
     const everything = JSON.stringify(await AuditEvent.find().lean());
     for (const secret of [TXT_SECRET, 'S3cr3tT0ken', PASSWORD, NEW_PASSWORD, 'carol-password-1', URL_TOKEN, 'lists.example.invalid']) {
@@ -260,6 +262,9 @@ withDb('a flood of sign-ins is counted, not stored: 20 events per address and mi
     assert.equal(summary[0].details.count, 6);
     assert.equal(summary[0].ip, '198.51.100.7');
     assert.equal(await AuditEvent.countDocuments({ ip: '198.51.100.8' }), 1, 'another address has its own limit');
+    auditService.recordSignIn({ action: 'auth.login', outcome: 'failed', ip: '::ffff:198.51.100.9' });
+    await auditService.settled();
+    assert.equal(await AuditEvent.countDocuments({ ip: '198.51.100.9' }), 1, 'an IPv4 client of a dual-stack socket is stored as IPv4');
 });
 
 withDb('the audit is read by admins only, newest first, with filters', async () => {

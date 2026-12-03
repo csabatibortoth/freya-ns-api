@@ -31,7 +31,7 @@ router.put('/:id/password', audited('user.password', { kind: 'user', param: 'id'
 });
 
 router.delete('/:id', audited('user.delete', { kind: 'user', param: 'id' }), adminOnly, async (req, res) => {
-    await userService.deleteUser(req.params.id, req.user);
+    res.locals.auditTarget = await userService.deleteUser(req.params.id, req.user);
     res.status(204).end();
 });
 

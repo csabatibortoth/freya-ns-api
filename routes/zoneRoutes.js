@@ -29,7 +29,7 @@ router.patch('/:zoneId', audited('zone.update', { kind: 'zone', param: 'zoneId' 
 });
 
 router.delete('/:zoneId', audited('zone.delete', { kind: 'zone', param: 'zoneId' }), canWrite, async (req, res) => {
-    await zoneService.deleteZone(req.params.zoneId, req.user);
+    res.locals.auditTarget = await zoneService.deleteZone(req.params.zoneId, req.user);
     res.status(204).end();
 });
 
@@ -51,7 +51,7 @@ router.patch('/:zoneId/records/:recordId', audited('record.update', { kind: 'rec
 });
 
 router.delete('/:zoneId/records/:recordId', audited('record.delete', { kind: 'record', param: 'recordId' }), canWrite, async (req, res) => {
-    await recordService.deleteRecord(req.params.zoneId, req.params.recordId, req.user);
+    res.locals.auditTarget = await recordService.deleteRecord(req.params.zoneId, req.params.recordId, req.user);
     res.status(204).end();
 });
 

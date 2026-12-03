@@ -48,7 +48,7 @@ router.patch('/clients/:clientId', audited('client.update', { kind: 'client', pa
 });
 
 router.delete('/clients/:clientId', audited('client.delete', { kind: 'client', param: 'clientId' }), allowed, async (req, res) => {
-    await monitoringService.deleteClient(req.params.clientId, req.user);
+    res.locals.auditTarget = await monitoringService.deleteClient(req.params.clientId, req.user);
     res.status(204).end();
 });
 

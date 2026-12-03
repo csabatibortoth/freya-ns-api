@@ -28,7 +28,7 @@ router.patch('/:recordId', audited('record.update', { kind: 'record', param: 're
 });
 
 router.delete('/:recordId', audited('record.delete', { kind: 'record', param: 'recordId' }), canWrite, async (req, res) => {
-    await recordService.deleteRecord(null, req.params.recordId, req.user);
+    res.locals.auditTarget = await recordService.deleteRecord(null, req.params.recordId, req.user);
     res.status(204).end();
 });
 

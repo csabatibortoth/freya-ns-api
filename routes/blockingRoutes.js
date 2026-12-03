@@ -49,7 +49,7 @@ router.patch('/lists/:listId', audited('blocklist.update', { kind: 'blocklist', 
 });
 
 router.delete('/lists/:listId', audited('blocklist.delete', { kind: 'blocklist', param: 'listId' }), canWrite, async (req, res) => {
-    await blockListService.deleteList(req.params.listId, req.user);
+    res.locals.auditTarget = await blockListService.deleteList(req.params.listId, req.user);
     res.status(204).end();
 });
 
@@ -80,7 +80,7 @@ router.patch('/rules/:ruleId', audited('blockrule.update', { kind: 'blockrule', 
 });
 
 router.delete('/rules/:ruleId', audited('blockrule.delete', { kind: 'blockrule', param: 'ruleId' }), canWrite, async (req, res) => {
-    await blockRuleService.deleteRule(req.params.ruleId, req.user);
+    res.locals.auditTarget = await blockRuleService.deleteRule(req.params.ruleId, req.user);
     res.status(204).end();
 });
 

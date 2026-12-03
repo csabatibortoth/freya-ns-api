@@ -33,6 +33,8 @@ const FIELD_NAME = /^[A-Za-z0-9_.-]{1,64}$/;
 
 const digest = (...parts) => crypto.createHash('sha256').update(parts.join('\0')).digest('hex');
 const expiresAt = (at) => (config.auditRetentionDays > 0 ? new Date(at.getTime() + config.auditRetentionDays * DAY) : undefined);
+// ::ffff:192.0.2.1 (an IPv4 client of a dual-stack socket) as 192.0.2.1
+const address = (ip) => (typeof ip === 'string' ? ip.replace(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i, '$1') : null);
 const short = (value, max = 200) => (typeof value === 'string' ? value.slice(0, max) : value == null ? null : String(value).slice(0, max));
 
 // Writes that run after an answer was sent; tests wait for them with settled().
@@ -98,7 +100,7 @@ function audited(action, { kind = null, param = null } = {}) {
                 action,
                 target: { kind, id: param ? short(req.params[param], 64) : null, name: null },
                 outcome: 'pending',
-                ip: req.ip ?? null,
+                ip: address(req.ip),
                 expiresAt: expiresAt(at),
             });
         } catch (err) {
@@ -186,7 +188,7 @@ function recordSignIn({ action, outcome, user = null, ip = null, reason }) {
         const actor = user ? { id: String(user._id ?? user.id), username: short(user.username, 64), via: 'password' } : { id: null, username: null, via: 'none' };
         const details = reason ? { reason: short(reason, 64) } : undefined;
         if (await withinSignInLimits(ip ?? 'unknown', at)) {
-            await AuditEvent.create({ at, actor, action, target: { kind: 'user', id: actor.id, name: actor.username }, outcome, ip, details, expiresAt: expiresAt(at) });
+            await AuditEvent.create({ at, actor, action, target: { kind: 'user', id: actor.id, name: actor.username }, outcome, ip: address(ip), details, expiresAt: expiresAt(at) });
             return;
         }
         const minute = Math.floor(at.getTime() / MINUTE);
@@ -195,7 +197,7 @@ function recordSignIn({ action, outcome, user = null, ip = null, reason }) {
             {
                 $inc: { 'details.count': 1 },
                 $max: { 'details.lastAt': at },
-                $setOnInsert: { at, actor: { id: null, username: null, via: 'none' }, action: 'auth.suppressed', outcome: 'suppressed', ip, expiresAt: expiresAt(at) },
+                $setOnInsert: { at, actor: { id: null, username: null, via: 'none' }, action: 'auth.suppressed', outcome: 'suppressed', ip: address(ip), expiresAt: expiresAt(at) },
             },
             { upsert: true }
         );

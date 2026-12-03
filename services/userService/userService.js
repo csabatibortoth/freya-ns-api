@@ -122,6 +122,8 @@ async function deleteUser(id, actor) {
     await assertNotLastAdmin(user);
     await user.deleteOne();
     logService.addSecurityLogWarnEntry('User deleted: ', user.username, ' by ', actor?.username);
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: user.username };
 }
 
 // Makes a fresh installation usable: without any user nobody could log in to create one.

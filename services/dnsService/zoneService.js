@@ -97,6 +97,8 @@ async function deleteZone(id, actor) {
     logService.addInfoLogBasicInfoEntry(
         'DNS zone deleted: ', zone.name, ' with ', deletedCount, ' record(s) by ', actor?.username
     );
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: zone.name };
 }
 
 module.exports = {

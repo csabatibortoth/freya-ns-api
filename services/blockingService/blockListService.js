@@ -233,6 +233,8 @@ async function deleteList(id, actor) {
     logService.addInfoLogBasicInfoEntry(
         'Block list deleted: ', list.name, ' with ', deletedCount, ' domain(s) by ', actor?.username
     );
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: list.name };
 }
 
 // Downloads the lists again on the schedule of the configuration. Returns the task, or null when there is none.
