@@ -123,6 +123,13 @@ function audited(action, { kind = null, param = null } = {}) {
             if (details) set.details = details;
             if (named.id && !param) set['target.id'] = named.id;
             if (named.name) set['target.name'] = named.type ? `${named.name} (${named.type})` : named.name;
+            // a target the client must not be shown (e.g. the account of a password-reset link) is set by the route here
+            const hidden = res.locals.auditTarget;
+            if (hidden) {
+                if (hidden.kind) set['target.kind'] = short(hidden.kind, 32);
+                if (hidden.id) set['target.id'] = short(String(hidden.id), 64);
+                if (hidden.name) set['target.name'] = short(hidden.name);
+            }
             // also when the sweep already called it unknown: a slow change that finished after all has its outcome
             track(AuditEvent.updateOne({ _id: event._id, outcome: { $in: ['pending', 'unknown'] } }, { $set: set }));
         });
@@ -130,6 +137,31 @@ function audited(action, { kind = null, param = null } = {}) {
     };
     middleware.auditAction = action;
     return middleware;
+}
+
+/**
+ * A change made outside of a route (e.g. the scheduled synchronization of a secondary): the same rule, audit first.
+ * Writes the pending event, or throws a 503 error when it can not (the caller must then not make the change).
+ * Returns finish({ outcome: 'ok' | 'failed', details }), which never throws.
+ * actor: { id, username, via } - default the server itself.
+ */
+async function begin(action, { actor = { id: null, username: null, via: 'system' }, target = {}, details } = {}) {
+    const at = new Date();
+    let event;
+    try {
+        event = await AuditEvent.create({
+            at, actor, action, outcome: 'pending',
+            target: { kind: target.kind ?? null, id: target.id ? short(String(target.id), 64) : null, name: target.name ? short(target.name) : null },
+            details, expiresAt: expiresAt(at),
+        });
+    } catch (err) {
+        logService.addErrorLogErrorEntry('Audit: the event of ', action, ' could not be written, the change is refused: ', err.message);
+        throw Object.assign(new HttpError(503, 'The change was not made: the audit trail can not be written'), { expose: true });
+    }
+    return ({ outcome = 'ok', details: more } = {}) => track(AuditEvent.updateOne(
+        { _id: event._id, outcome: { $in: ['pending', 'unknown'] } },
+        { $set: { outcome, ...(more ? { details: more } : {}) } }
+    ));
 }
 
 /** Counts one sign-in event of this minute; true while it is within the limits. */
@@ -225,4 +257,4 @@ async function listEvents(query = {}) {
     return findPage(AuditEvent, filter, parsePaging(query), { at: -1, _id: -1 }, toPublic);
 }
 
-module.exports = { audited, recordSignIn, recordSystem, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };
+module.exports = { audited, begin, recordSignIn, recordSystem, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };

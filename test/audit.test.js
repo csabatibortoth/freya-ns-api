@@ -290,3 +290,34 @@ withDb('events expire after the retention (365 days by default) through a TTL in
     const indexes = await AuditEvent.collection.indexes();
     assert.ok(indexes.some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds === 0));
 });
+
+withDb('a change outside of a route is audited first too, and is not made when the audit can not be written', async (t) => {
+    const finish = await auditService.begin('sync.import', { target: { kind: 'server', name: 'primary' } });
+    assert.equal((await events())[0].outcome, 'pending');
+    await finish({ outcome: 'ok', details: { zones: 3 } });
+    const [event] = await events();
+    assert.deepEqual([event.action, event.outcome, event.actor.via, event.target.name, event.details.zones], ['sync.import', 'ok', 'system', 'primary', 3]);
+
+    t.mock.method(AuditEvent, 'create', async () => { throw new Error('down'); });
+    await assert.rejects(auditService.begin('sync.import'), (err) => err.status === 503 && err.expose === true);
+});
+
+withDb('a route can name a target the client is not shown', async () => {
+    const express = require('express');
+    const app = express();
+    app.post('/reset', auditService.audited('password.reset'), (req, res) => {
+        res.locals.auditTarget = { kind: 'user', id: 'u1', name: 'ada' };
+        res.json({ changed: true });
+    });
+    const s = await new Promise((resolve) => { const x = app.listen(0, '127.0.0.1', () => resolve(x)); });
+    try {
+        const answer = await fetch(`http://127.0.0.1:${s.address().port}/reset`, { method: 'POST' });
+        assert.deepEqual(await answer.json(), { changed: true });
+        await auditService.settled();
+        const [event] = await events();
+        assert.deepEqual([event.target.kind, event.target.id, event.target.name, event.outcome, event.actor.via], ['user', 'u1', 'ada', 'ok', 'none']);
+    } finally {
+        s.closeAllConnections();
+        await new Promise((resolve) => s.close(resolve));
+    }
+});
