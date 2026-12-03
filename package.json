@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node api.js",
     "dev": "nodemon api.js",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --require ./test/setup.cjs --test \"test/*.test.js\""
   },
   "repository": {
     "type": "git",
