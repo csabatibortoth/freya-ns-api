@@ -3,6 +3,7 @@ const express = require('express');
 const { requireRole, requireSelfOrAdmin } = require('../services/authService/authService');
 const { audited } = require('../services/auditService/auditService');
 const userService = require('../services/userService/userService');
+const apiTokenService = require('../services/apiTokenService/apiTokenService');
 
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
@@ -27,6 +28,23 @@ router.patch('/:id', audited('user.update', { kind: 'user', param: 'id' }), requ
 
 router.put('/:id/password', audited('user.password', { kind: 'user', param: 'id' }), requireSelfOrAdmin, async (req, res) => {
     await userService.changePassword(req.params.id, req.body, req.user);
+    res.status(204).end();
+});
+
+// The API tokens of a user (AES-20): an admin sees and revokes them (a token's secret is never shown again).
+router.get('/:id/tokens', adminOnly, async (req, res) => {
+    res.json(await apiTokenService.listTokens(req.params.id));
+});
+
+router.delete('/:id/tokens/:tokenId', audited('token.revoke', { kind: 'apitoken', param: 'tokenId' }), adminOnly, async (req, res) => {
+    res.locals.auditTarget = await apiTokenService.revokeToken(req.params.id, req.params.tokenId);
+    res.status(204).end();
+});
+
+// Every token of the user stops working: by an admin, or by the user (never by a token)
+router.post('/:id/tokens/revoke-all', audited('token.revoke-all', { kind: 'user', param: 'id' }), requireSelfOrAdmin, async (req, res) => {
+    await userService.getUser(req.params.id); // 404 for a user that does not exist
+    await apiTokenService.revokeAll(req.params.id);
     res.status(204).end();
 });
 

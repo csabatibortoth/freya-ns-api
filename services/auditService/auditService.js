@@ -50,7 +50,8 @@ function actorOf(req) {
     const user = req.user;
     if (!user) return { id: null, username: null, via: 'none' };
     if (!user.id) return { id: null, username: short(user.username, 64), via: 'anonymous' };
-    return { id: user.id, username: short(user.username, 64), via: 'token' };
+    // token: a sign-in of a person; apiToken: an API token of the user (AES-20), named in the details
+    return { id: user.id, username: short(user.username, 64), via: user.token ? 'apiToken' : 'token' };
 }
 
 /** The names of the fields of an object, and the values of the harmless ones (VALUE_FIELDS). */
@@ -123,6 +124,8 @@ function audited(action, { kind = null, param = null } = {}) {
             const set = { outcome: outcomeOf(res.statusCode), status: res.statusCode };
             const details = detailsOf(req);
             if (details) set.details = details;
+            // which API token acted (AES-20): its id, never its secret
+            if (req.user?.token) set.details = { ...(details ?? {}), apiToken: short(req.user.token.id, 64) };
             if (named.id && !param) set['target.id'] = named.id;
             if (named.name) set['target.name'] = named.type ? `${named.name} (${named.type})` : named.name;
             // a target the client must not be shown (e.g. the account of a password-reset link) is set by the route here
@@ -213,10 +216,10 @@ async function withinSignInLimits(ip, at) {
  * A sign-in event: { action: 'auth.login' | 'auth.logout', outcome, user (when the account is known), ip, reason }.
  * Never blocks and never throws. The name typed for an unknown account is NOT stored: people type passwords there.
  */
-function recordSignIn({ action, outcome, user = null, ip = null, reason }) {
+function recordSignIn({ action, outcome, user = null, ip = null, reason, via = 'password' }) {
     return track((async () => {
         const at = new Date();
-        const actor = user ? { id: String(user._id ?? user.id), username: short(user.username, 64), via: 'password' } : { id: null, username: null, via: 'none' };
+        const actor = user ? { id: String(user._id ?? user.id), username: short(user.username, 64), via } : { id: null, username: null, via: 'none' };
         const details = reason ? { reason: short(reason, 64) } : undefined;
         const { own, all } = await withinSignInLimits(ip ?? 'unknown', at);
         if (own <= SIGN_IN_LIMITS.address && all <= SIGN_IN_LIMITS.total) {

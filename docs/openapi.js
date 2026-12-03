@@ -185,6 +185,35 @@ const schemas = {
             user: ref('User'),
         },
     },
+    ApiToken: {
+        type: 'object',
+        properties: {
+            id: ID,
+            name: { type: 'string', example: 'secondary dns2' },
+            scopes: { type: 'array', items: { type: 'string', enum: ['zones:read', 'zones:write', 'blocking:read', 'blocking:write', 'monitoring:read', 'backup:export', 'users:export'] } },
+            zones: { type: 'array', items: ID, description: 'Empty: every zone the owner may use; else only these' },
+            networks: { type: 'array', items: { type: 'string', example: '192.168.1.0/24' }, description: 'Empty: from everywhere; else only from these addresses' },
+            expiresAt: { type: 'string', format: 'date-time' },
+            createdAt: { type: 'string', format: 'date-time' },
+            lastUsedAt: { type: 'string', format: 'date-time', nullable: true },
+            revokedAt: { type: 'string', format: 'date-time', nullable: true },
+            state: { type: 'string', enum: ['active', 'expired', 'revoked'], description: 'In lists' },
+        },
+    },
+    ApiTokenCreate: {
+        type: 'object',
+        required: ['name', 'scopes', 'expiresAt'],
+        properties: {
+            name: { type: 'string', maxLength: 100 },
+            scopes: { type: 'array', items: { type: 'string' }, description: 'Only what you may do yourself; users:export needs backup:export, both need the admin role' },
+            zones: { type: 'array', items: ID },
+            networks: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+            expiresAt: { type: 'string', format: 'date-time', description: 'At most 365 days ahead' },
+        },
+    },
+    ApiTokenCreated: {
+        allOf: [ref('ApiToken'), { type: 'object', properties: { token: { type: 'string', example: 'odin_65f0c0ffee0000000000abcd_…', description: 'Shown only in this answer: send it as `Authorization: Bearer <token>`' } } }],
+    },
     User: {
         type: 'object',
         properties: {
@@ -694,8 +723,9 @@ const paths = {
         post: {
             tags: ['Authentication'],
             summary: 'Log out',
-            description: 'Revokes every token of the current user.',
-            responses: responses({ 204: { description: 'Logged out' } }),
+            description: 'Ends every session of the current user. With `{ "everywhere": true }` every API token of the user stops working too. An API token can not log out (403).',
+            requestBody: { required: false, content: json({ type: 'object', properties: { everywhere: { type: 'boolean' } } }) },
+            responses: responses({ 204: { description: 'Logged out' } }, 403),
         },
     },
 
@@ -751,6 +781,57 @@ const paths = {
             description: 'Yourself, or anyone with the `admin` role. Invalidates the tokens of the user.',
             requestBody: body(ref('PasswordChange')),
             responses: responses({ 204: { description: 'Changed' } }, 400, 403, 404),
+        },
+    },
+
+    '/tokens': {
+        get: {
+            tags: ['API tokens'],
+            summary: 'Your API tokens',
+            description: 'Signed in as a person; an API token can not manage tokens.',
+            responses: responses({ 200: ok('Your tokens, without their secrets', { type: 'object', properties: { items: { type: 'array', items: ref('ApiToken') } } }) }, 403),
+        },
+        post: {
+            tags: ['API tokens'],
+            summary: 'Create an API token',
+            description: 'The answer holds the token: the only time it is shown. A token may do what its scopes allow AND you may do at the time of each request; never what only an admin may do (except `backup:export`).',
+            requestBody: body(ref('ApiTokenCreate')),
+            responses: responses({ 201: ok('The token, with its secret', ref('ApiTokenCreated')) }, 400, 403, 409),
+        },
+    },
+    '/tokens/{tokenId}': {
+        parameters: [pathParam('tokenId', 'The id of the token')],
+        delete: {
+            tags: ['API tokens'],
+            summary: 'Revoke one of your tokens',
+            responses: responses({ 204: { description: 'Revoked' } }, 403, 404),
+        },
+    },
+    '/users/{id}/tokens': {
+        parameters: [USER_ID],
+        get: {
+            tags: ['API tokens'],
+            summary: "A user's API tokens",
+            description: 'Requires the `admin` role.',
+            responses: responses({ 200: ok('The tokens, without their secrets', { type: 'object', properties: { items: { type: 'array', items: ref('ApiToken') } } }) }, 403, 404),
+        },
+    },
+    '/users/{id}/tokens/{tokenId}': {
+        parameters: [USER_ID, pathParam('tokenId', 'The id of the token')],
+        delete: {
+            tags: ['API tokens'],
+            summary: "Revoke a user's token",
+            description: 'Requires the `admin` role.',
+            responses: responses({ 204: { description: 'Revoked' } }, 403, 404),
+        },
+    },
+    '/users/{id}/tokens/revoke-all': {
+        parameters: [USER_ID],
+        post: {
+            tags: ['API tokens'],
+            summary: 'Revoke every token of a user',
+            description: 'Yourself, or anyone with the `admin` role.',
+            responses: responses({ 204: { description: 'Revoked' } }, 403, 404),
         },
     },
 
@@ -1062,7 +1143,7 @@ const paths = {
             tags: ['Export and import'],
             summary: 'Export the configuration of the system as one JSON document',
             description:
-                'Requires the `admin` role. The monitoring data is not exported. The domains of the block lists are not ' +
+                'Requires the `admin` role, or an admin\'s API token with `backup:export` (the users only with `users:export`). The monitoring data is not exported. The domains of the block lists are not ' +
                 'either: the importing system downloads the lists itself.',
             parameters: [
                 queryParam(
@@ -1186,6 +1267,7 @@ module.exports = {
     tags: [
         { name: 'Authentication' },
         { name: 'Users' },
+        { name: 'API tokens', description: 'Named, scoped credentials for scripts and secondaries' },
         { name: 'Zones' },
         { name: 'Zone records', description: 'The records of a zone' },
         { name: 'Standalone records', description: 'Records that belong to no zone' },
@@ -1200,7 +1282,7 @@ module.exports = {
     // Applies to every operation that does not say otherwise.
     security: [{ bearerAuth: [] }],
     components: {
-        securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' } },
+        securitySchemes: { bearerAuth: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT or odin_ API token' } },
         schemas,
     },
     paths,

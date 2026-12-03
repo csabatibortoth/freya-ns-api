@@ -16,11 +16,39 @@ const wide = (user) => (ZONE_RIGHTS.includes(user?.allZones) ? user.allZones : '
 const grantOf = (user, zoneId) => (user?.zones ?? []).find((grant) => String(grant.zone) === String(zoneId))?.rights ?? 'none';
 const reads = (rights) => rights === 'read' || rights === 'edit';
 
+// What an API token (AES-20) allows by its scopes, before the owner's own rights are asked. A token limited to some
+// zones reaches only those, and nothing that belongs to no zone.
+function tokenAllows(token, action, zoneId) {
+    const has = (...scopes) => scopes.some((scope) => token.scopes.includes(scope));
+    const limited = token.zones.length > 0;
+    const inZones = !limited || token.zones.includes(String(zoneId));
+    switch (action) {
+        case 'zone.read':
+            return has('zones:read', 'zones:write') && inZones;
+        case 'zone.edit':
+            return has('zones:write') && inZones;
+        case 'zone.manage':
+        case 'global.edit':
+            return has('zones:write') && !limited;
+        case 'global.read':
+            return has('zones:read', 'zones:write') && !limited;
+        case 'blocking.read':
+            return has('blocking:read', 'blocking:write') && !limited;
+        case 'blocking.edit':
+            return has('blocking:write') && !limited;
+        default:
+            return false;
+    }
+}
+
 /**
  * actions: zone.read, zone.edit (the zone and its records), zone.manage (create or delete a zone), global.read,
- * global.edit (the standalone records and the blocking).
+ * global.edit (the standalone records), blocking.read, blocking.edit (the blocking: for a person the same as
+ * global.read and global.edit, for an API token its own scopes).
+ * A request with an API token (user.token) may do what the token's scopes allow AND its owner may do now.
  */
 function can(user, action, zoneId) {
+    if (user?.token && !tokenAllows(user.token, action, zoneId)) return false;
     if (isAdmin(user)) return true;
     switch (action) {
         case 'zone.read':
@@ -29,19 +57,28 @@ function can(user, action, zoneId) {
             return writer(user) && (wide(user) === 'edit' || grantOf(user, zoneId) === 'edit');
         case 'zone.manage':
         case 'global.edit':
+        case 'blocking.edit':
             return writer(user) && wide(user) === 'edit';
         case 'global.read':
+        case 'blocking.read':
             return reads(wide(user));
         default:
             return false; // an action without a rule: no
     }
 }
 
+const objectIds = (list) => list.map((id) => new mongoose.Types.ObjectId(String(id)));
+
 // The zones a user may read: null for all of them, else their ids (for the lists, so that a limited user does not
 // even see the names of the others).
 function readableZones(user) {
+    const token = user?.token;
+    if (token) {
+        if (!token.scopes.some((scope) => scope === 'zones:read' || scope === 'zones:write')) return [];
+        if (token.zones.length) return objectIds(token.zones.filter((zone) => can(user, 'zone.read', zone)));
+    }
     if (isAdmin(user) || reads(wide(user))) return null;
-    return (user?.zones ?? []).filter((grant) => reads(grant.rights)).map((grant) => new mongoose.Types.ObjectId(String(grant.zone)));
+    return objectIds((user?.zones ?? []).filter((grant) => reads(grant.rights)).map((grant) => grant.zone));
 }
 
 const zoneNotFound = () => new HttpError(404, 'Zone not found');
@@ -71,4 +108,12 @@ function signedIn(req, res, next) {
 }
 signedIn.authorizes = ['signed-in'];
 
-module.exports = { ZONE_RIGHTS, can, readableZones, requireCan, signedIn };
+// For the routes only a person who signed in may use, never an API token: managing tokens, the password, the own
+// account, signing out (AES-20).
+function interactive(req, res, next) {
+    if (req.user?.token) throw new HttpError(403, 'An API token can not do this: sign in');
+    next();
+}
+interactive.authorizes = ['interactive'];
+
+module.exports = { ZONE_RIGHTS, can, tokenAllows, readableZones, requireCan, signedIn, interactive };
