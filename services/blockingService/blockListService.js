@@ -9,6 +9,7 @@ const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
 const { parseBlockList } = require('./listParser');
+const { safeDownload, addressForLog } = require('./safeDownload');
 
 const SORTABLE = new Set(['name', 'url', 'active', 'status', 'entryCount', 'refreshedAt', 'createdAt', 'updatedAt']);
 const STATUSES = BlockList.schema.path('status').enumValues;
@@ -48,32 +49,17 @@ function parseUrl(value) {
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.href.length > 2048) {
         throw dnsData.invalid({ url: 'url must be an http or https address, e.g. https://example.com/hosts' });
     }
+    if (url.username || url.password) throw dnsData.invalid({ url: 'url must not hold a user name or password' });
     return url.href;
 }
 
-async function download(url) {
-    let response;
-    try {
-        response = await fetch(url, {
-            headers: { accept: 'text/plain, */*' },
-            signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-        });
-        if (!response.ok) throw new Error(`The server answered with status ${response.status}`);
-
-        const maxSize = config.blockListMaxSizeMb * 1024 * 1024;
-        const chunks = [];
-        let size = 0;
-        for await (const chunk of response.body) {
-            size += chunk.length;
-            if (size > maxSize) throw new Error(`The list is larger than ${config.blockListMaxSizeMb} MB`);
-            chunks.push(chunk);
-        }
-        return Buffer.concat(chunks).toString('utf8');
-    } catch (err) {
-        if (err.name === 'TimeoutError') throw new Error(`The download took longer than ${DOWNLOAD_TIMEOUT_MS / 1000} seconds`);
-        // fetch reports a network failure as "fetch failed", with the reason in the cause.
-        throw new Error(err.cause?.message || err.message);
-    }
+// The download is guarded against requests into the own network, redirects, slow servers and size (AES-24)
+function download(url) {
+    return safeDownload(url, {
+        maxMb: config.blockListMaxSizeMb,
+        allowNetworks: config.blockListAllowNetworks,
+        timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    });
 }
 
 function* batches(items) {
@@ -117,7 +103,7 @@ async function runRefresh(id) {
         );
     } catch (err) {
         outcome = { status: 'error', lastError: err.message };
-        logService.addErrorLogErrorEntry('Block list refresh failed: ', list.name, ' (', list.url, ') - ', err.message);
+        logService.addErrorLogErrorEntry('Block list refresh failed: ', list.name, ' (', addressForLog(list.url), ') - ', String(err.message).slice(0, 300));
     }
 
     const updated = await BlockList.findOneAndUpdate({ _id: list._id }, outcome, { returnDocument: 'after' }).lean();

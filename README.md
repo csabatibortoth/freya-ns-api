@@ -115,6 +115,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_DNS_WRITE_ROLES` | `admin` | Roles that may change zones, records and the blocking, comma separated, e.g. `admin,user`. Every signed-in user may read them |
 | `FREYA_BLOCKLIST_REFRESH_CRON` | `0 4 * * *` | When the block lists are downloaded again, as a cron expression. Set it to an empty value to download only on request |
 | `FREYA_BLOCKLIST_MAX_SIZE_MB` | `64` | A block list that is larger than this is refused |
+| `FREYA_BLOCKLIST_ALLOW_NETWORKS` | (empty) | Block lists are downloaded from public addresses only. Networks of your own LAN that may serve lists too, comma separated, e.g. `192.168.2.0/24, fd00::/8` |
 | `FREYA_DOCS_ENABLED` | `true` | Set to `false` to switch off the Swagger UI at `/api/docs` |
 | `FREYA_MONITORING_ROLES` | `admin` | Roles that may record and read the queries, the clients and the metrics, comma separated |
 | `FREYA_QUERY_LOG_RETENTION_DAYS` | `30` | How long a recorded query is kept. `0`: the queries are counted, but not stored |
@@ -651,6 +652,14 @@ Rules worth knowing:
 
 - The active lists are downloaded again on the schedule of
   `FREYA_BLOCKLIST_REFRESH_CRON`, every day at 04:00 by default.
+- A list is downloaded from a public address only: when its name resolves to
+  a private, loopback, link-local, multicast or reserved address (also in
+  IPv6 or IPv4-mapped form), or one of its addresses does, the download is
+  refused, unless that network is in `FREYA_BLOCKLIST_ALLOW_NETWORKS`. The
+  connection goes to the address that was checked. Only `http` and `https`,
+  no user name or password in the address, at most 3 redirects (each one
+  checked again), 10 seconds to connect, 60 seconds for the whole download,
+  and the size limit counts the bytes after decompression.
 - A download only writes what changed, so a domain that stays on the list is
   blocked without a gap.
 - A download that fails, or that holds no domains, keeps the domains the list

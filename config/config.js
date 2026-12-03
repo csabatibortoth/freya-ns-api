@@ -97,6 +97,9 @@ module.exports = Object.freeze({
     blockListRefreshCron: env.FREYA_BLOCKLIST_REFRESH_CRON ?? '0 4 * * *',
     // A download that is larger than this is refused.
     blockListMaxSizeMb: Number(env.FREYA_BLOCKLIST_MAX_SIZE_MB) || 64,
+    // Block lists are downloaded from public addresses only (AES-24). Networks of the own LAN that may serve them too,
+    // comma separated, e.g. 192.168.2.0/24, fd00::/8. Empty: none.
+    blockListAllowNetworks: env.FREYA_BLOCKLIST_ALLOW_NETWORKS ?? '',
 
     // Roles that may use the monitoring: record and read the queries, the clients and the metrics.
     // The queries show what every client looks up, so this is not open to every signed-in user.
