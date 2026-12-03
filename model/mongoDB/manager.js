@@ -35,4 +35,6 @@ module.exports = {
     QueryLog: require('./queryLogModel'),
     Client: require('./clientModel'),
     Metric: require('./metricModel'),
+    AuditEvent: require('./auditEventModel'),
+    AuditCounter: require('./auditCounterModel'),
 };

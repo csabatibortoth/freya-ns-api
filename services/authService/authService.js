@@ -7,6 +7,7 @@ const User = require('../../model/mongoDB/userModel');
 const HttpError = require('../httpError');
 const logService = require('../logService/logService');
 const loginGuard = require('./loginGuard');
+const auditService = require('../auditService/auditService');
 
 const scrypt = promisify(crypto.scrypt);
 const KEY_LENGTH = 64;
@@ -60,7 +61,10 @@ async function authentication(creds, { ip } = {}) {
     try {
         accountWaits = await loginGuard.check(account, address);
     } catch (err) {
-        if (err.status === 429) logService.addSecurityLogWarnEntry('Sign-in refused during a wait of the address: ', login, ' from ', address);
+        if (err.status === 429) {
+            logService.addSecurityLogWarnEntry('Sign-in refused during a wait of the address: ', login, ' from ', address);
+            auditService.recordSignIn({ action: 'auth.login', outcome: 'denied', user, ip: address, reason: 'address waits' });
+        }
         throw err;
     }
     // The password is checked also when the account waits, so that answer takes as long as a wrong password.
@@ -70,11 +74,14 @@ async function authentication(creds, { ip } = {}) {
         // answered like a wrong password and not counted: the wait stays as long as it is (see loginGuard.seen)
         await loginGuard.seen(account, address);
         logService.addSecurityLogWarnEntry('Sign-in refused during a wait of the account: ', login, ' from ', address);
+        auditService.recordSignIn({ action: 'auth.login', outcome: 'denied', user, ip: address, reason: 'account waits' });
         throw new HttpError(401, 'Invalid username or password');
     }
     if (!user || !passwordOk || !user.active) {
         await loginGuard.failed(account, address);
         logService.addSecurityLogWarnEntry('Failed login for ', login, ' from ', address);
+        // the name typed is NOT put into the audit for an unknown account: people type passwords into that field
+        auditService.recordSignIn({ action: 'auth.login', outcome: 'failed', user, ip: address, reason: !user ? 'unknown account' : !passwordOk ? 'wrong password' : 'inactive account' });
         throw new HttpError(401, 'Invalid username or password');
     }
 
@@ -82,6 +89,7 @@ async function authentication(creds, { ip } = {}) {
     user.lastLoginAt = new Date();
     await user.save();
     logService.addSecurityLogInfoEntry('Successful login for ', user.username);
+    auditService.recordSignIn({ action: 'auth.login', outcome: 'ok', user, ip: address });
 
     return { token: signToken(user), tokenType: 'Bearer', expiresIn: config.tokenExpiresIn, user: user.toJSON() };
 }
@@ -114,10 +122,13 @@ async function authenticate(req, res, next) {
 }
 
 function requireRole(...roles) {
-    return (req, res, next) => {
+    const check = (req, res, next) => {
         if (!roles.includes(req.user?.role)) throw new HttpError(403, 'You are not allowed to do this');
         next();
     };
+    // the route inventory test finds the checks by this mark
+    check.authorizes = roles;
+    return check;
 }
 
 // Lets a user through for their own record, and admins for any record.
@@ -127,6 +138,7 @@ function requireSelfOrAdmin(req, res, next) {
     }
     next();
 }
+requireSelfOrAdmin.authorizes = ['self', 'admin'];
 
 // Invalidates every token issued so far for the user.
 async function revokeTokens(userId) {

@@ -19,6 +19,7 @@ const ERRORS = {
     403: error('Signed in, but not allowed to do this'),
     404: error('Not found'),
     409: error('Conflicts with what is already stored'),
+    503: error('The change was not made: the audit trail can not be written'),
 };
 
 // The answers of an operation: its own, the 401 every operation has, and the listed errors.
@@ -520,6 +521,35 @@ const schemas = {
         properties: {
             certificate: { type: 'string', description: 'The certificate in PEM format, optionally followed by its chain' },
             privateKey: { type: 'string', description: 'The private key of the certificate, in PEM format' },
+        },
+    },
+    AuditEvent: {
+        type: 'object',
+        description: 'One change, or one sign-in. Values of secrets and of DNS records are never stored: only the names of the fields that were sent.',
+        properties: {
+            id: ID,
+            at: { type: 'string', format: 'date-time' },
+            actor: {
+                type: 'object',
+                properties: {
+                    id: { type: 'string', nullable: true },
+                    username: { type: 'string', nullable: true },
+                    via: { type: 'string', enum: ['token', 'password', 'system', 'anonymous', 'none'] },
+                },
+            },
+            action: { type: 'string', example: 'zone.update' },
+            target: {
+                type: 'object',
+                properties: { kind: { type: 'string', nullable: true }, id: { type: 'string', nullable: true }, name: { type: 'string', nullable: true } },
+            },
+            outcome: {
+                type: 'string',
+                enum: ['pending', 'ok', 'denied', 'failed', 'unknown', 'suppressed'],
+                description: '`unknown`: the server stopped while making the change; it may or may not have happened. `suppressed`: a summary of sign-ins over the limit of a minute (`details.count`)',
+            },
+            status: { type: 'integer', nullable: true, description: 'The HTTP status of the answer' },
+            ip: { type: 'string', nullable: true },
+            details: { type: 'object', description: 'body.fields / query.fields: the names sent; values only of ttl, type, active, enabled, role, name, username, mode, include, existing' },
         },
     },
     ImportReport: {
@@ -1115,6 +1145,28 @@ const paths = {
             },
         },
     },
+    '/audit': {
+        get: {
+            tags: ['Audit'],
+            summary: 'The audit trail, newest first',
+            description:
+                'Requires one of the roles of `FREYA_AUDIT_ROLES` (default `admin`). Every request that changes something is written ' +
+                'here before the change is made (and refused with 503 when that can not be written), with who, when, from where, ' +
+                'what, and how it ended; so are the sign-ins and an export. Events are kept for `FREYA_AUDIT_RETENTION_DAYS` days.',
+            parameters: [
+                queryParam('from', { type: 'string', format: 'date-time' }, 'Events at or after this time'),
+                queryParam('to', { type: 'string', format: 'date-time' }, 'Events at or before this time'),
+                queryParam('actor', { type: 'string' }, 'The user name of who did it'),
+                queryParam('actorId', { type: 'string' }, 'The id of who did it'),
+                queryParam('action', { type: 'string', example: 'zone' }, 'The action, or its beginning: `zone` finds zone.create, zone.update and zone.delete'),
+                queryParam('kind', { type: 'string', example: 'record' }, 'The kind of the target'),
+                queryParam('targetId', { type: 'string' }, 'The id of the target'),
+                queryParam('outcome', { type: 'string', enum: ['pending', 'ok', 'denied', 'failed', 'unknown', 'suppressed'] }, 'How it ended'),
+                ...PAGING,
+            ],
+            responses: responses({ 200: ok('A page of events', page(ref('AuditEvent'))) }, 400, 403),
+        },
+    },
 };
 
 module.exports = {
@@ -1140,6 +1192,7 @@ module.exports = {
         { name: 'Monitoring', description: 'The queries the name server answered, its clients, and its metrics' },
         { name: 'Export and import', description: 'Moving the configuration to another system' },
         { name: 'Certificate', description: "The certificate of HTTPS: from Let's Encrypt, or a custom one" },
+        { name: 'Audit', description: 'Who changed what, when and from where' },
     ],
     // Applies to every operation that does not say otherwise.
     security: [{ bearerAuth: [] }],

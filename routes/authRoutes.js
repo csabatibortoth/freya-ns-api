@@ -2,6 +2,7 @@ const express = require('express');
 
 const authService = require('../services/authService/authService');
 const userService = require('../services/userService/userService');
+const auditService = require('../services/auditService/auditService');
 
 const router = express.Router();
 
@@ -16,7 +17,10 @@ router.get('/me', authService.authenticate, async (req, res) => {
 
 // Tokens are stateless, so logging out revokes every token of the user.
 router.post('/logout', authService.authenticate, async (req, res) => {
-    if (req.user.id) await authService.revokeTokens(req.user.id);
+    if (req.user.id) {
+        await authService.revokeTokens(req.user.id);
+        auditService.recordSignIn({ action: 'auth.logout', outcome: 'ok', user: req.user, ip: req.ip });
+    }
     res.status(204).end();
 });
 

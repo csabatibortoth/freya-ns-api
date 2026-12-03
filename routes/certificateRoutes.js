@@ -1,27 +1,28 @@
 const express = require('express');
 
 const { requireRole } = require('../services/authService/authService');
+const { audited } = require('../services/auditService/auditService');
 const certificateService = require('../services/certificateService/certificateService');
 
 // Signing in is enforced for the whole API in app.js. The certificate decides whether the clients
 // can trust the server, and replacing it takes a private key, so all of this is for admins only.
 const router = express.Router();
-router.use(requireRole('admin'));
+const adminOnly = requireRole('admin');
 
-router.get('/', (req, res) => {
+router.get('/', adminOnly, (req, res) => {
     res.json(certificateService.status());
 });
 
-router.put('/', async (req, res) => {
+router.put('/', audited('certificate.update', { kind: 'certificate' }), adminOnly, async (req, res) => {
     res.json(await certificateService.upload(req.body, req.user));
 });
 
-router.post('/renew', async (req, res) => {
+router.post('/renew', audited('certificate.renew', { kind: 'certificate' }), adminOnly, async (req, res) => {
     res.json(await certificateService.renewNow(req.user));
 });
 
 // Runs a whole order against the staging authority, installs nothing, and lists the steps. See certificateService.test.
-router.post('/test', async (req, res) => {
+router.post('/test', adminOnly, async (req, res) => {
     res.json(await certificateService.test(req.user));
 });
 

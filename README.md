@@ -122,6 +122,8 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_QUERY_LOG_RETENTION_DAYS` | `30` | How long a recorded query is kept. `0`: the queries are counted, but not stored |
 | `FREYA_METRICS_RETENTION_DAYS` | `365` | How long the hourly metrics are kept. `0`: forever |
 | `FREYA_IMPORT_MAX_SIZE_MB` | `50` | An import that is larger than this is refused |
+| `FREYA_AUDIT_RETENTION_DAYS` | `365` | How long an event of the [audit trail](#audit-trail) is kept. `0`: forever. A change applies to new events |
+| `FREYA_AUDIT_ROLES` | `admin` | Roles that may read the audit trail, comma separated |
 | `FREYA_SERVER_NAME` / `FREYA_COMPANY_NAME` | `freya-ns-api-1` / `YourCompany` | Shown in the welcome message |
 
 ## HTTPS
@@ -973,6 +975,33 @@ Rules worth knowing:
   exported.
 - An import may be up to `FREYA_IMPORT_MAX_SIZE_MB` large, 50 MB by default.
 
+### Audit trail
+
+Every request that changes something (zones, records, the blocking, users and their passwords, the certificate,
+the monitoring data, an import) is written to the audit trail **before** the change is made: who, when, from which
+address, what, and the target. When the answer has been sent, the event gets its outcome: `ok`, `denied` (not
+allowed) or `failed`. If the event can not be written, the change is refused with **503** and nothing is changed.
+Reading is never blocked by the audit. Sign-ins and sign-outs are recorded too (without blocking them), and so is an
+export, because it can hold the password hashes.
+
+What is stored are the **names** of the fields that were sent, with the values of a few harmless ones only (`ttl`,
+`type`, `active`, `enabled`, `role`, `name`, `username`, `mode`, and the `include` and `existing` of an export or import). Passwords, tokens, keys and the data of DNS records
+(a TXT record can hold a verification token) are never stored. For a failed sign-in of an unknown account, the name
+typed is not stored either: people type passwords into that field. Sign-in events are limited to 20 a minute per
+address and 200 a minute in all; over that, one `auth.suppressed` event per address and minute counts the rest.
+
+MongoDB here usually runs without transactions, so the event and the change are two steps. An event that is still
+`pending` two minutes later (the server stopped in between) is marked `unknown`: the change may or may not have been
+made, check its target. Events are removed after `FREYA_AUDIT_RETENTION_DAYS` (default 365 days). There is no route
+that changes or deletes them.
+
+```
+GET /api/audit?action=zone&outcome=ok&from=2026-12-01&page=1&limit=20
+```
+
+Filters: `from`, `to`, `actor` (user name), `actorId`, `action` (or its beginning: `zone`, `user.password`),
+`kind`, `targetId`, `outcome`. For the roles of `FREYA_AUDIT_ROLES` (default `admin`).
+
 ### Errors
 
 Errors are returned with a matching HTTP status and this body:
@@ -989,6 +1018,7 @@ Errors are returned with a matching HTTP status and this body:
 | 404 | No such path, user, zone, record, block list, block rule or client |
 | 413 | The request body is too large |
 | 502 | The certificate authority did not issue a certificate |
+| 503 | The change was not made: the audit trail can not be written |
 | 409 | The username, e-mail, zone name, block list URL or block rule domain is already taken, the record already exists or conflicts with a CNAME, or the change would remove the last admin |
 
 ## Serving the zones with njord-ns-server

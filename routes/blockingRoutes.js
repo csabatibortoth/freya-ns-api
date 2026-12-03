@@ -2,6 +2,7 @@ const express = require('express');
 
 const config = require('../config/config');
 const { requireRole } = require('../services/authService/authService');
+const { audited } = require('../services/auditService/auditService');
 const blockingService = require('../services/blockingService/blockingService');
 const blockListService = require('../services/blockingService/blockListService');
 const blockRuleService = require('../services/blockingService/blockRuleService');
@@ -17,7 +18,7 @@ router.get('/settings', async (req, res) => {
     res.json(await blockingService.getSettings());
 });
 
-router.patch('/settings', canWrite, async (req, res) => {
+router.patch('/settings', audited('blocking.settings.update', { kind: 'blocking' }), canWrite, async (req, res) => {
     res.json(await blockingService.updateSettings(req.body, req.user));
 });
 
@@ -29,13 +30,13 @@ router.get('/lists', async (req, res) => {
     res.json(await blockListService.listLists(req.query, showUrl(req)));
 });
 
-router.post('/lists', canWrite, async (req, res) => {
+router.post('/lists', audited('blocklist.create', { kind: 'blocklist' }), canWrite, async (req, res) => {
     const list = await blockListService.createList(req.body, req.user);
     res.status(201).location(`${req.baseUrl}/lists/${list.id}`).json(list);
 });
 
 // Answers at once; the lists are downloaded in the background.
-router.post('/lists/refresh', canWrite, async (req, res) => {
+router.post('/lists/refresh', audited('blocklist.refresh', { kind: 'blocklist' }), canWrite, async (req, res) => {
     res.status(202).json(await blockListService.refreshAllInBackground());
 });
 
@@ -43,17 +44,17 @@ router.get('/lists/:listId', async (req, res) => {
     res.json(await blockListService.getList(req.params.listId, showUrl(req)));
 });
 
-router.patch('/lists/:listId', canWrite, async (req, res) => {
+router.patch('/lists/:listId', audited('blocklist.update', { kind: 'blocklist', param: 'listId' }), canWrite, async (req, res) => {
     res.json(await blockListService.updateList(req.params.listId, req.body, req.user));
 });
 
-router.delete('/lists/:listId', canWrite, async (req, res) => {
+router.delete('/lists/:listId', audited('blocklist.delete', { kind: 'blocklist', param: 'listId' }), canWrite, async (req, res) => {
     await blockListService.deleteList(req.params.listId, req.user);
     res.status(204).end();
 });
 
 // Answers when the download is done; its outcome is the status of the list.
-router.post('/lists/:listId/refresh', canWrite, async (req, res) => {
+router.post('/lists/:listId/refresh', audited('blocklist.refresh', { kind: 'blocklist', param: 'listId' }), canWrite, async (req, res) => {
     res.json(await blockListService.refreshList(req.params.listId));
 });
 
@@ -65,7 +66,7 @@ router.get('/rules', async (req, res) => {
     res.json(await blockRuleService.listRules(req.query));
 });
 
-router.post('/rules', canWrite, async (req, res) => {
+router.post('/rules', audited('blockrule.create', { kind: 'blockrule' }), canWrite, async (req, res) => {
     const rule = await blockRuleService.createRule(req.body, req.user);
     res.status(201).location(`${req.baseUrl}/rules/${rule.id}`).json(rule);
 });
@@ -74,11 +75,11 @@ router.get('/rules/:ruleId', async (req, res) => {
     res.json(await blockRuleService.getRule(req.params.ruleId));
 });
 
-router.patch('/rules/:ruleId', canWrite, async (req, res) => {
+router.patch('/rules/:ruleId', audited('blockrule.update', { kind: 'blockrule', param: 'ruleId' }), canWrite, async (req, res) => {
     res.json(await blockRuleService.updateRule(req.params.ruleId, req.body, req.user));
 });
 
-router.delete('/rules/:ruleId', canWrite, async (req, res) => {
+router.delete('/rules/:ruleId', audited('blockrule.delete', { kind: 'blockrule', param: 'ruleId' }), canWrite, async (req, res) => {
     await blockRuleService.deleteRule(req.params.ruleId, req.user);
     res.status(204).end();
 });

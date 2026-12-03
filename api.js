@@ -7,6 +7,7 @@ const userService = require('./services/userService/userService');
 const blockListService = require('./services/blockingService/blockListService');
 const monitoringService = require('./services/monitoringService/monitoringService');
 const certificateService = require('./services/certificateService/certificateService');
+const auditService = require('./services/auditService/auditService');
 const { createApp } = require('./app');
 
 function loadModelService() {
@@ -31,6 +32,7 @@ async function main() {
         blockListService.startSchedule(),
         monitoringService.startSchedule(),
         certificateService.startSchedule(),
+        auditService.startSchedule(),
     ].filter(Boolean);
     logService.serverStartedLog();
 

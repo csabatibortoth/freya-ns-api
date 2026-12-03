@@ -112,6 +112,10 @@ module.exports = Object.freeze({
     // How long the hourly metrics are kept, in days. 0: forever.
     metricsRetentionDays: number(env.FREYA_METRICS_RETENTION_DAYS, 365),
 
+    // The audit trail (AES-22): how long an event is kept, in days (0: forever), and the roles that may read it.
+    auditRetentionDays: number(env.FREYA_AUDIT_RETENTION_DAYS, 365),
+    auditRoles: roles(env.FREYA_AUDIT_ROLES || 'admin'),
+
     // An import that is larger than this is refused.
     importMaxSizeMb: number(env.FREYA_IMPORT_MAX_SIZE_MB, 50) || 50,
 
