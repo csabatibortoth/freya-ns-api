@@ -105,6 +105,11 @@ module.exports = Object.freeze({
     // The address of this server as a browser opens it, e.g. https://dns.home.lan (AES-17): a change that comes with
     // the session cookie must come from exactly this origin. Empty: the origin of the request itself.
     publicOrigin: origin(env.FREYA_PUBLIC_ORIGIN),
+    // Two-factor sign-in (AES-19): the key that encrypts the TOTP secrets, 32 bytes in base64 (openssl rand -base64 32).
+    // Only from the environment. Without it 2FA is not offered; an enrolled account then signs in with a recovery code.
+    totpKey: env.FREYA_TOTP_KEY || '',
+    // Admins must use two-factor sign-in: an admin without it can only set it up after the password
+    totpRequiredForAdmins: bool(env.FREYA_TOTP_REQUIRED_FOR_ADMINS, false),
     // The name of the session cookie of the browser (__Host-<name> on HTTPS)
     sessionCookie: /^[A-Za-z0-9_-]{1,64}$/.test(env.FREYA_SESSION_COOKIE ?? '') ? env.FREYA_SESSION_COOKIE : 'freya_session',
 

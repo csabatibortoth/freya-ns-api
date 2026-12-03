@@ -42,6 +42,14 @@ router.delete('/:id/tokens/:tokenId', audited('token.revoke', { kind: 'apitoken'
 });
 
 // Every token of the user stops working: by an admin, or by the user (never by a token)
+// The reset of another user's two-factor sign-in by an admin (AES-19): it is off, their sessions end; their API tokens
+// stay (decided), the answer counts them so the interface can offer to revoke them too
+router.post('/:id/2fa/reset', audited('user.2fa.reset', { kind: 'user', param: 'id' }), adminOnly, async (req, res) => {
+    const done = await require('../services/totpService/totpService').reset(req.params.id, req.user);
+    const apiTokens = (await require('../services/apiTokenService/apiTokenService').listTokens(req.params.id)).items.filter((token) => token.state === 'active').length;
+    res.json({ ...done, apiTokens });
+});
+
 router.post('/:id/tokens/revoke-all', audited('token.revoke-all', { kind: 'user', param: 'id' }), requireSelfOrAdmin, async (req, res) => {
     await userService.getUser(req.params.id); // 404 for a user that does not exist
     await apiTokenService.revokeAll(req.params.id);

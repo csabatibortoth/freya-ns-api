@@ -1,4 +1,4 @@
-/* Freya NS API v2.10.0 Server */
+/* Freya NS API v2.11.0 Server */
 
 const config = require('./config/config');
 const logService = require('./services/logService/logService');
@@ -26,6 +26,8 @@ async function main() {
     const modelService = loadModelService();
     await modelService.connectToDB();
     await userService.prepareRoles();
+    // two-factor sign-in: the key is checked before the first sign-in (AES-19)
+    await require('./services/totpService/totpService').prepare();
     await userService.ensureDefaultAdmin();
 
     const server = await serverService.startServer(createApp());

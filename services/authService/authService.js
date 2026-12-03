@@ -33,12 +33,33 @@ async function verifyPassword(password, stored) {
 let dummyHash;
 const getDummyHash = () => (dummyHash ??= hashPassword(crypto.randomBytes(16).toString('hex')));
 
-function signToken(user) {
-    return jwt.sign({ role: user.role, tv: user.tokenVersion }, config.secret, {
+// A session for the user. { limited: true }: an admin who must set up two-factor sign-in first (AES-19): such a
+// session can only do that, read who it is and sign out, and lasts 15 minutes.
+const LIMITED_SECONDS = 15 * 60;
+function signToken(user, { limited = false } = {}) {
+    return jwt.sign({ role: user.role, tv: user.tokenVersion, ...(limited ? { lim: 'enrol' } : {}) }, config.secret, {
         subject: String(user._id),
-        expiresIn: config.tokenExpiresIn,
+        expiresIn: limited ? LIMITED_SECONDS : config.tokenExpiresIn,
         algorithm: JWT_ALGORITHM,
     });
+}
+
+// What a limited session may reach: who am I, sign out, and the setup of two-factor sign-in
+const LIMITED_PATHS = /\/auth\/(me|logout|2fa|2fa\/enrol|2fa\/enrol\/confirm)$/;
+
+// The end of a sign-in that succeeded (after the password, or after the second factor)
+async function signedIn(user, account, address, { via = 'password', extra = {} } = {}) {
+    const totpService = require('../totpService/totpService');
+    await loginGuard.succeeded(account, address);
+    user.lastLoginAt = new Date();
+    await user.save();
+    // an admin who must use two-factor sign-in and has not set it up: a session that can only set it up
+    const limited = totpService.required() && user.role === 'admin' && !user.twoFactor;
+    logService.addSecurityLogInfoEntry('Successful login for ', user.username, limited ? ' (limited: must set up two-factor sign-in)' : '');
+    auditService.recordSignIn({ action: 'auth.login', outcome: 'ok', user, ip: address, via, reason: limited ? 'limited: two-factor setup required' : undefined });
+    const result = { token: signToken(user, { limited }), tokenType: 'Bearer', expiresIn: limited ? `${LIMITED_SECONDS}s` : config.tokenExpiresIn, user: user.toJSON(), ...extra };
+    if (limited) result.twoFactorSetupRequired = true;
+    return result;
 }
 
 // creds: { username, password } - username may also be the e-mail address.
@@ -86,13 +107,55 @@ async function authentication(creds, { ip } = {}) {
         throw new HttpError(401, 'Invalid username or password');
     }
 
-    await loginGuard.succeeded(account, address);
-    user.lastLoginAt = new Date();
-    await user.save();
-    logService.addSecurityLogInfoEntry('Successful login for ', user.username);
-    auditService.recordSignIn({ action: 'auth.login', outcome: 'ok', user, ip: address });
+    // Two-factor sign-in (AES-19): the right password gives a challenge, never a session. The counts of the
+    // failures are not reset yet: the code decides, and a wrong code counts like a wrong password.
+    if (user.twoFactor) {
+        const totpService = require('../totpService/totpService');
+        const challenge = await totpService.createChallenge(user);
+        auditService.recordSignIn({ action: 'auth.login.password', outcome: 'ok', user, ip: address, reason: 'second factor asked' });
+        return { twoFactor: true, challenge, expiresIn: totpService.CHALLENGE_SECONDS, recoveryOnly: !totpService.available() };
+    }
+    return signedIn(user, account, address);
+}
 
-    return { token: signToken(user), tokenType: 'Bearer', expiresIn: config.tokenExpiresIn, user: user.toJSON() };
+// The second step of a sign-in with two-factor sign-in: { challenge, code } or { challenge, recoveryCode }.
+async function secondFactor(body, { ip } = {}) {
+    const totpService = require('../totpService/totpService');
+    const { challenge, code, recoveryCode } = body ?? {};
+    const address = ip || 'unknown';
+    const gone = () => new HttpError(401, 'The sign-in has expired: sign in again');
+    if ((code === undefined || code === null || code === '') && (recoveryCode === undefined || recoveryCode === null || recoveryCode === '')) throw new HttpError(400, 'code or recoveryCode is required');
+    if ([code, recoveryCode].some((value) => value !== undefined && value !== null && (typeof value !== 'string' || value.length > 40))) throw new HttpError(400, 'code and recoveryCode must be text');
+    const found = await totpService.getChallenge(challenge);
+    if (!found) throw gone();
+    const user = await User.findById(found.user);
+    if (!user || !user.active || !user.twoFactor || (user.tokenVersion ?? 0) !== found.tokenVersion) {
+        await totpService.claimChallenge(challenge);
+        throw gone();
+    }
+    const account = `user:${user._id}`;
+    const kind = recoveryCode ? 'recovery code' : 'code';
+    if (await loginGuard.check(account, address)) {
+        await loginGuard.seen(account, address);
+        auditService.recordSignIn({ action: 'auth.login.2fa', outcome: 'denied', user, ip: address, reason: 'account waits' });
+        throw new HttpError(401, 'The code is not right');
+    }
+    let factor;
+    try {
+        factor = await totpService.verifyFactor(user._id, { code, recoveryCode });
+    } catch (err) {
+        if (err.status === 403) auditService.recordSignIn({ action: 'auth.login.2fa', outcome: 'denied', user, ip: address, reason: 'second factor not available' });
+        throw err;
+    }
+    if (!factor?.ok) {
+        await totpService.failChallenge(challenge);
+        await loginGuard.failed(account, address);
+        logService.addSecurityLogWarnEntry('Wrong ', kind, ' at sign-in for ', user.username, ' from ', address);
+        auditService.recordSignIn({ action: 'auth.login.2fa', outcome: 'failed', user, ip: address, reason: `wrong ${kind}` });
+        throw new HttpError(401, 'The code is not right');
+    }
+    if (!(await totpService.claimChallenge(challenge))) throw gone();
+    return signedIn(user, account, address, { via: recoveryCode ? 'recoveryCode' : 'totp', extra: recoveryCode ? { recoveryCodesLeft: factor.left } : {} });
 }
 
 // Express middleware: resolves the bearer token to req.user = { id, username, role }.
@@ -142,6 +205,11 @@ async function authenticate(req, res, next) {
     }
 
     req.user = await asRequestUser(user);
+    if (payload.lim) {
+        // a limited session (AES-19): only the setup of two-factor sign-in
+        req.user.limited = true;
+        if (!LIMITED_PATHS.test((req.originalUrl || '').split('?')[0])) throw new HttpError(403, 'Set up two-factor sign-in first');
+    }
     next();
 }
 
@@ -196,6 +264,8 @@ module.exports = {
     hashPassword,
     verifyPassword,
     authentication,
+    secondFactor,
+    signToken,
     authenticate,
     requireRole,
     requireRoleOrScope,
