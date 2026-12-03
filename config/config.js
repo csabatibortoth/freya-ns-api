@@ -11,7 +11,8 @@ const number = (value, fallback) => {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 };
 
-const roles = (value) => value.split(',').map((role) => role.trim()).filter(Boolean);
+// "user", the role of older versions, is read as "reader" (AES-21): a setting that named it keeps its meaning
+const roles = (value) => [...new Set(value.split(',').map((role) => role.trim()).filter(Boolean).map((role) => (role === 'user' ? 'reader' : role)))];
 
 module.exports = Object.freeze({
     serverName: env.FREYA_SERVER_NAME || 'freya-ns-api-1',
@@ -72,7 +73,7 @@ module.exports = Object.freeze({
     acmeDnsWait: number(env.FREYA_ACME_DNS_WAIT, 120),
     // letsencrypt: where the account key, the private key and the certificate are kept.
     acmeFolder: env.FREYA_ACME_FOLDER || 'sslcert/letsencrypt',
-    version: '2.7.0',
+    version: '2.8.0',
     type: env.FREYA_TYPE || 'DEV',
 
     modelServerType: 'MNG',
@@ -94,7 +95,8 @@ module.exports = Object.freeze({
     trustedProxies: String(env.FREYA_TRUSTED_PROXIES ?? '').split(',').map((item) => item.trim()).filter(Boolean),
 
     // Roles that may change zones, records and the blocking, comma separated. Every signed-in user may read them.
-    dnsWriteRoles: roles(env.FREYA_DNS_WRITE_ROLES || 'admin'),
+    // editor is the role that changes them (AES-21): always in the list
+    dnsWriteRoles: [...new Set([...roles(env.FREYA_DNS_WRITE_ROLES || 'admin'), 'editor'])],
 
     // When the block lists are downloaded again, as a cron expression. Empty: only on request.
     blockListRefreshCron: env.FREYA_BLOCKLIST_REFRESH_CRON ?? '0 4 * * *',
@@ -111,6 +113,10 @@ module.exports = Object.freeze({
     queryLogRetentionDays: number(env.FREYA_QUERY_LOG_RETENTION_DAYS, 30),
     // How long the hourly metrics are kept, in days. 0: forever.
     metricsRetentionDays: number(env.FREYA_METRICS_RETENTION_DAYS, 365),
+
+    // The audit trail (AES-22): how long an event is kept, in days (0: forever), and the roles that may read it.
+    auditRetentionDays: number(env.FREYA_AUDIT_RETENTION_DAYS, 365),
+    auditRoles: roles(env.FREYA_AUDIT_ROLES || 'admin'),
 
     // An import that is larger than this is refused.
     importMaxSizeMb: number(env.FREYA_IMPORT_MAX_SIZE_MB, 50) || 50,

@@ -31,7 +31,7 @@ function createApp() {
 
     // Everything below this line requires signing in, including the paths that do not exist.
     router.use(authenticate);
-    router.get('/', (req, res) => {
+    router.get('/', require('./services/authService/access').signedIn, (req, res) => {
         res.json({
             message: `Welcome to ${config.serverName} server by ${config.companyName}!`,
             version: config.version,
@@ -44,6 +44,7 @@ function createApp() {
     router.use('/monitoring', require('./routes/monitoringRoutes'));
     router.use('/backup', require('./routes/backupRoutes'));
     router.use('/certificate', require('./routes/certificateRoutes'));
+    router.use('/audit', require('./routes/auditRoutes'));
     app.use('/api', router);
 
     app.use((req, res, next) => next(new HttpError(404, 'Not found')));
@@ -71,8 +72,12 @@ function errorHandler(err, req, res, next) {
     if (status >= 500) {
         logService.addErrorLogErrorEntry(`${req.method} ${req.originalUrl} - `, err.stack || err);
         if (config.type === 'DEV') console.error(err);
-        message = 'Internal server error';
-        details = undefined;
+        // an error marked `expose` was made for the client (503 when the audit can not be written, AES-22);
+        // any other may carry internals
+        if (!err.expose) {
+            message = 'Internal server error';
+            details = undefined;
+        }
     }
 
     if (status === 429 && err.retryAfter) res.set('Retry-After', String(err.retryAfter));

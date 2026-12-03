@@ -333,6 +333,8 @@ async function deleteClient(id, actor) {
     const client = await findClient(id);
     await client.deleteOne();
     logService.addInfoLogBasicInfoEntry('Client deleted: ', client.address, ' by ', actor?.username);
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: client.name ? `${client.name} (${client.address})` : client.address };
 }
 
 // ---- retention --------------------------------------------------------------------------------------------

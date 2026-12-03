@@ -7,6 +7,10 @@ const openapi = require('../docs/openapi');
 // The description of the API, and a page to try it from: Swagger UI. Both are served without
 // signing in, as they hold no data; the requests the page sends need a token like any other.
 const router = express.Router();
+// open to everybody, by the setting FREYA_DOCS_ENABLED (the route inventory of AES-21 finds this mark)
+const open = (req, res, next) => next();
+open.authorizes = ['everybody: the documentation'];
+router.use(open);
 
 router.get('/openapi.json', (req, res) => {
     res.json(openapi);

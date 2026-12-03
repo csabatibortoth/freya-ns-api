@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.7.0. It is the administrative
+Management API for the Freya DNS server, version 2.8.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -122,6 +122,8 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_QUERY_LOG_RETENTION_DAYS` | `30` | How long a recorded query is kept. `0`: the queries are counted, but not stored |
 | `FREYA_METRICS_RETENTION_DAYS` | `365` | How long the hourly metrics are kept. `0`: forever |
 | `FREYA_IMPORT_MAX_SIZE_MB` | `50` | An import that is larger than this is refused |
+| `FREYA_AUDIT_RETENTION_DAYS` | `365` | How long an event of the [audit trail](#audit-trail) is kept. `0`: forever. A change applies to new events |
+| `FREYA_AUDIT_ROLES` | `admin` | Roles that may read the audit trail, comma separated |
 | `FREYA_SERVER_NAME` / `FREYA_COMPANY_NAME` | `freya-ns-api-1` / `YourCompany` | Shown in the welcome message |
 
 ## HTTPS
@@ -435,17 +437,37 @@ are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
 | --- | --- |
 | `page`, `limit` | Paging; `limit` defaults to 20 and is capped at 100 |
 | `q` | Text search in username, e-mail and display name |
-| `role` | `admin` or `user` |
+| `role` | `admin`, `editor` or `reader` (`user` is read as `reader`) |
 | `active` | `true` or `false` |
 | `sort` | Field to sort by, prefixed with `-` for descending, e.g. `-createdAt` |
 
 Rules worth knowing:
 
-- There are two roles, `admin` and `user`. New users get `user` unless stated otherwise.
+- There are three roles: `admin` (everything), `editor` (also changes the zones, the records and the blocking:
+  it is always one of `FREYA_DNS_WRITE_ROLES`) and `reader`. New users get `reader` unless stated otherwise.
+  `user`, the role of older versions, is a `reader`: such users are changed at start-up (an audited
+  `user.migrate`), and the API still accepts `user` as the name of `reader`.
+- What a user may see and change of the zones is set by an admin, on the user (default deny: a new user sees no
+  zone until it is granted):
+  - `allZones`: `none`, `read` or `edit` - in every zone;
+  - `zones`: `[{ "zone": "<zone id>", "rights": "read" | "edit" }]` - in single zones.
+
+  Changing needs, besides `edit`, a role of `FREYA_DNS_WRITE_ROLES` (`editor` is always one). The standalone
+  records and the blocking belong to no zone: reading them needs `allZones` `read`, changing them, creating and
+  deleting zones `allZones` `edit`. A zone a user may not read is answered as not found, and is not in their lists.
+  An admin may do everything, by the role. Users of an older version keep the access they had (once, at start-up:
+  `read` for every user, `edit` for the roles of `FREYA_DNS_WRITE_ROLES`). An export carries the grants by zone
+  name, and an import gives them back by name.
 - Passwords must be 8 to 128 characters long.
-- The last active admin cannot be deleted, demoted or deactivated.
-- Changing a password, logging out, deactivating or deleting a user invalidates
-  that user's tokens immediately.
+- An admin can not change their own role.
+- The last admin can not be deleted, demoted or deactivated, also not by two changes at the same time (from two
+  servers on one database, or a users import): the admins are counted in one document (`authguards`), which a
+  removal changes first and only while another admin is left. A user is an admin only when their document says
+  `admin` and the guard counts them. A change that was cut short between the two writes (the server stopped) leaves
+  a user that is shown with `adminPending: true` and acts as a reader: saving it again, as admin or with another
+  role, finishes it.
+- Changing a password or the role, logging out, deactivating or deleting a user invalidates that user's tokens
+  immediately.
 
 ### Zones
 
@@ -973,6 +995,36 @@ Rules worth knowing:
   exported.
 - An import may be up to `FREYA_IMPORT_MAX_SIZE_MB` large, 50 MB by default.
 
+### Audit trail
+
+Every request that changes something (zones, records, the blocking, users and their passwords, the certificate,
+the monitoring data, an import) is written to the audit trail **before** the change is made: who, when, from which
+address, what, and the target. When the answer has been sent, the event gets its outcome: `ok`, `denied` (not
+allowed) or `failed`. If the event can not be written, the change is refused with **503** and nothing is changed.
+Reading is never blocked by the audit. What the server changes by itself is audited the same way, as the server:
+the first admin created at start-up (the start fails without its event), and the scheduled download of the block
+lists and renewal of the certificate (not done without their event). Sign-ins and sign-outs are recorded too
+(without blocking them), and so is an export, because it can hold the password hashes.
+
+What is stored are the **names** of the fields that were sent, with the values of a few harmless ones only (`ttl`,
+`type`, `active`, `enabled`, `role`, `name`, `username`, `mode`, and the `include` and `existing` of an export or import). Passwords, tokens, keys and the data of DNS records
+(a TXT record can hold a verification token) are never stored. For a failed sign-in of an unknown account, the name
+typed is not stored either: people type passwords into that field. Sign-in events are limited to 20 a minute per
+address and 200 a minute in all; over that, an `auth.suppressed` event counts the rest: one per address and minute
+while the total is within its limit, and one for the whole minute over it, however many addresses take part.
+
+MongoDB here usually runs without transactions, so the event and the change are two steps. An event that is still
+`pending` two minutes later (the server stopped in between) is marked `unknown`: the change may or may not have been
+made, check its target. Events are removed after `FREYA_AUDIT_RETENTION_DAYS` (default 365 days). There is no route
+that changes or deletes them.
+
+```
+GET /api/audit?action=zone&outcome=ok&from=2026-12-01&page=1&limit=20
+```
+
+Filters: `from`, `to`, `actor` (user name), `actorId`, `action` (or its beginning: `zone`, `user.password`),
+`kind`, `targetId`, `outcome`. For the roles of `FREYA_AUDIT_ROLES` (default `admin`).
+
 ### Errors
 
 Errors are returned with a matching HTTP status and this body:
@@ -989,6 +1041,7 @@ Errors are returned with a matching HTTP status and this body:
 | 404 | No such path, user, zone, record, block list, block rule or client |
 | 413 | The request body is too large |
 | 502 | The certificate authority did not issue a certificate |
+| 503 | The change was not made: the audit trail can not be written |
 | 409 | The username, e-mail, zone name, block list URL or block rule domain is already taken, the record already exists or conflicts with a CNAME, or the change would remove the last admin |
 
 ## Serving the zones with njord-ns-server
@@ -1079,6 +1132,21 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.8.0
+
+#### New
+
+- **Audit trail** (AES-22). Every change is written to `auditevents` BEFORE it is made, as pending, and gets its outcome afterwards (ok, denied, failed; unknown when the server stopped in between). If the event can not be written, the change is refused with 503 and nothing is changed. Changes of the server itself (the first admin, the scheduled block-list downloads and certificate renewals) are audited the same way. Sign-ins and sign-outs are recorded without blocking them, bounded per address and per minute. No secret and no value of a DNS record is stored. `GET /api/audit` for the roles of `FREYA_AUDIT_ROLES` (admin); kept `FREYA_AUDIT_RETENTION_DAYS` (365). See [Audit trail](#audit-trail).
+- **Roles admin, editor, reader** and **zone access per user** (AES-21): `allZones` (none, read, edit) and grants of single zones; default deny for new users; a zone a user may not read is 404 and not in their lists; the standalone records and the blocking need access to every zone. Every route has a rule, and a test fails for a route without one. See [Users](#users).
+- **Last-admin guard** that holds when two servers or an import change admins at the same time (`authguards`): the last admin can not be removed, demoted or deactivated. A change cut short shows the user with `adminPending` (acts as a reader until saved again).
+
+#### Upgrading
+
+- Nothing to do. At the first start: users with role `user` become `reader` (audited `user.migrate`), and every user of the older version keeps exactly the zone access they had (read everything; edit for the roles of `FREYA_DNS_WRITE_ROLES`). `user` is still accepted as the name of `reader` in the API and the role settings.
+- **New users created after the update see no zone** until an admin gives them access (`allZones` or `zones`).
+- An admin can not change their own role any more; a change of a user's role signs that user out.
+- A client that matched `role === 'user'` sees `reader` now.
 
 ### 2.7.0
 

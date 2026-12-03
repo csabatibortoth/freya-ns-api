@@ -34,8 +34,11 @@ async function bumpSerial(zoneId) {
 }
 
 // query: { page, limit, q, active, sort } - sort is a field name, prefixed with "-" for descending.
-async function listZones(query = {}) {
+// user: only the zones they may read are listed (AES-21); without a user, all of them
+async function listZones(query = {}, user) {
     const filter = {};
+    const readable = user ? require('../authService/access').readableZones(user) : null;
+    if (readable) filter._id = { $in: readable };
     if (query.active !== undefined) filter.active = parseBoolean(query.active, 'active');
     if (typeof query.q === 'string' && query.q.trim()) filter.name = new RegExp(escapeRegex(query.q.trim()), 'i');
 
@@ -97,6 +100,8 @@ async function deleteZone(id, actor) {
     logService.addInfoLogBasicInfoEntry(
         'DNS zone deleted: ', zone.name, ' with ', deletedCount, ' record(s) by ', actor?.username
     );
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: zone.name };
 }
 
 module.exports = {

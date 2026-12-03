@@ -103,6 +103,8 @@ async function deleteRule(id, actor) {
     const rule = await findRule(id);
     await rule.deleteOne();
     logService.addInfoLogBasicInfoEntry('Block rule deleted: ', describe(rule), ' by ', actor?.username);
+    // what was deleted, for the audit trail (AES-22): its name only
+    return { name: rule.domain };
 }
 
 module.exports = {

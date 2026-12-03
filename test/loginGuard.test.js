@@ -28,6 +28,7 @@ test.before(async () => {
     ({ createApp } = require('../app'));
     await LoginAttempt.init();
     await User.create({ username: 'ada', email: 'ada@example.com', role: 'admin', passwordHash: await authService.hashPassword('right-password') });
+    await require('../services/userService/adminGuard').seed(); // the app counts only guarded admins (AES-21)
 });
 
 test.after(async () => {

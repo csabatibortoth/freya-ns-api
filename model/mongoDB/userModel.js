@@ -1,6 +1,9 @@
 const mongoose = require('mongoose');
 
-const ROLES = ['admin', 'user'];
+// admin: everything. editor: zones, records and the blocking. reader: reads them. (AES-21; "user" of older versions
+// is a reader: it is migrated at start-up, and accepted as a name for reader in the API.)
+const ROLES = ['admin', 'editor', 'reader'];
+const roleName = (role) => (role === 'user' ? 'reader' : role);
 
 const userSchema = new mongoose.Schema(
     {
@@ -24,8 +27,15 @@ const userSchema = new mongoose.Schema(
             match: [/^[^\s@]+@[^\s@]+$/, 'email is not valid'],
         },
         displayName: { type: String, trim: true, maxlength: 100, default: '' },
-        role: { type: String, enum: ROLES, default: 'user' },
+        role: { type: String, enum: ROLES, default: 'reader', set: roleName },
         active: { type: Boolean, default: true },
+        // The zones (AES-21): allZones is what the user may do in every zone, zones the grants of single zones. Default
+        // deny: a new user may see no zone until an admin grants it. An admin may do everything by the role.
+        allZones: { type: String, enum: ['none', 'read', 'edit'], default: 'none' },
+        zones: {
+            type: [{ _id: false, zone: { type: mongoose.Schema.Types.ObjectId, ref: 'Zone', required: true }, rights: { type: String, enum: ['read', 'edit'], required: true } }],
+            default: [],
+        },
         passwordHash: { type: String, required: true, select: false },
         // Bumped whenever existing tokens must stop working (password change, logout everywhere).
         tokenVersion: { type: Number, default: 0 },
@@ -52,4 +62,5 @@ const User = mongoose.model('User', userSchema);
 
 module.exports = User;
 module.exports.ROLES = ROLES;
+module.exports.roleName = roleName;
 module.exports.toPublic = (plain) => toPublic(null, { ...plain });

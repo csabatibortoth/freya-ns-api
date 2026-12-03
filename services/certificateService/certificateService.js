@@ -402,7 +402,8 @@ async function check() {
         state.lastCheckAt = new Date();
         return;
     }
-    await renew();
+    // audited first, as every change (AES-22 review): when the event can not be written, nothing is renewed
+    await require('../auditService/auditService').run('certificate.renew', { target: { kind: 'certificate', name: source }, details: { trigger: 'schedule' } }, renew);
 }
 
 function startSchedule() {

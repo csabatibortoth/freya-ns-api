@@ -73,8 +73,12 @@ async function exportBlocking() {
 
 async function exportUsers() {
     const users = await User.find().select('+passwordHash').sort({ username: 1 }).lean();
-    return users.map(({ username, email, displayName, role, active, passwordHash }) => ({
+    // the zone grants by the zone's NAME (AES-21): the ids differ on another server
+    const names = new Map((await Zone.find().select('name').lean()).map((zone) => [String(zone._id), zone.name]));
+    return users.map(({ username, email, displayName, role, active, passwordHash, allZones, zones }) => ({
         username, email, displayName, role, active, passwordHash,
+        allZones: allZones ?? 'none',
+        zones: (zones ?? []).filter((grant) => names.has(String(grant.zone))).map((grant) => ({ zone: names.get(String(grant.zone)), rights: grant.rights })),
     }));
 }
 
@@ -259,25 +263,33 @@ class Import {
             throw new HttpError(400, 'passwordHash must be the password hash of an export');
         }
         const username = typeof item.username === 'string' ? item.username.trim().toLowerCase() : item.username;
-        const fields = pick(item, ['email', 'displayName', 'role', 'active', 'passwordHash']);
+        const fields = pick(item, ['email', 'displayName', 'role', 'active', 'passwordHash', 'allZones']);
+        // an export of an older version has no zone access: as when they were migrated (AES-21)
+        if (fields.allZones === undefined) fields.allZones = User.roleName(fields.role) === 'admin' || config.dnsWriteRoles.includes(User.roleName(fields.role)) ? 'edit' : 'read';
+        // zone grants by name; a zone that is not here is left out
+        if (Array.isArray(item.zones)) {
+            const wanted = item.zones.filter((grant) => typeof grant?.zone === 'string' && ['read', 'edit'].includes(grant.rights));
+            const ids = new Map((await Zone.find({ name: { $in: wanted.map((grant) => grant.zone) } }).select('name').lean()).map((zone) => [zone.name, zone._id]));
+            fields.zones = wanted.filter((grant) => ids.has(grant.zone)).map((grant) => ({ zone: ids.get(grant.zone), rights: grant.rights }));
+        }
+        const adminGuard = require('../userService/adminGuard');
 
         const found = typeof username === 'string' ? await User.findOne({ username }) : null;
         if (!found) {
-            await User.create({ username, ...fields });
+            const created = await User.create({ username, ...fields });
+            if (adminGuard.isEffectiveAdmin(created)) await adminGuard.addAdmin(created._id); // counted last (AES-21)
             logService.addSecurityLogInfoEntry('User imported: ', username, ' by ', this.actor?.username);
             return 'created';
         }
         // The account that runs the import is never changed by it: it must not lock itself out.
         if (!this.overwrite || found.id === this.actor?.id) return 'skipped';
 
-        const wasAdmin = found.role === 'admin' && found.active;
         found.set(fields);
-        if (wasAdmin && !(found.role === 'admin' && found.active)) {
-            const otherAdmin = await User.exists({ _id: { $ne: found._id }, role: 'admin', active: true });
-            if (!otherAdmin) throw new HttpError(409, 'The last active admin cannot be demoted or deactivated');
-        }
         found.tokenVersion += 1; // the tokens of the account as it was stop working
+        // the guard first when the user stops being an admin, last when they become one (AES-21)
+        if (!adminGuard.isEffectiveAdmin(found)) await adminGuard.removeAdmin(found._id);
         await found.save();
+        if (adminGuard.isEffectiveAdmin(found)) await adminGuard.addAdmin(found._id);
         logService.addSecurityLogInfoEntry('User overwritten by import: ', username, ' by ', this.actor?.username);
         return 'updated';
     }
