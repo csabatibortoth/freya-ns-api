@@ -1,4 +1,4 @@
-# Gitea Actions version of .github/workflows/tests.yml (the GitHub test workflow was removed, AES-77: tests run here only). Tests only. The njord-ns-server dependency is fetched from its public GitHub repository, as before.
+# Gitea Actions version of .github/workflows/tests.yml (the GitHub test workflow was removed, AES-77: tests run here only). Tests only. All dependencies come from the npm registry (njord-ns-server too, since AES-80).
 # No third-party actions. Image local/ci-node22-chromium:1: Node 22 with git, built on the Docker runner.
 name: Tests
 on:
