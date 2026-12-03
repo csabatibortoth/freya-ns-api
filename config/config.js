@@ -89,6 +89,9 @@ module.exports = Object.freeze({
     basicLogFolder: env.FREYA_LOG_FOLDER || 'services/logService/logs',
 
     authEnabled: bool(env.FREYA_AUTH_ENABLED, true),
+    // Proxies in front of the API whose X-Forwarded-For is believed, comma separated addresses or networks
+    // (e.g. 127.0.0.1, 10.0.0.0/8). Empty: the address of the connection is the client (AES-18).
+    trustedProxies: String(env.FREYA_TRUSTED_PROXIES ?? '').split(',').map((item) => item.trim()).filter(Boolean),
 
     // Roles that may change zones, records and the blocking, comma separated. Every signed-in user may read them.
     dnsWriteRoles: roles(env.FREYA_DNS_WRITE_ROLES || 'admin'),

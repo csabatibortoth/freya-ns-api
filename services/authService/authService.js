@@ -6,6 +6,7 @@ const config = require('../../config/config');
 const User = require('../../model/mongoDB/userModel');
 const HttpError = require('../httpError');
 const logService = require('../logService/logService');
+const loginGuard = require('./loginGuard');
 
 const scrypt = promisify(crypto.scrypt);
 const KEY_LENGTH = 64;
@@ -39,21 +40,33 @@ function signToken(user) {
 }
 
 // creds: { username, password } - username may also be the e-mail address.
-async function authentication(creds) {
+// from: { ip } - the address of the client, for the limits of failed sign-ins (AES-18).
+async function authentication(creds, { ip } = {}) {
     const { username, password } = creds ?? {};
     if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
         throw new HttpError(400, 'username and password are required');
     }
+    if (username.length > 320 || password.length > 1024) throw new HttpError(401, 'Invalid username or password');
 
     const login = username.trim().toLowerCase();
+    const address = ip || 'unknown';
+    // a wait that runs refuses before the password is looked at: the same for known and unknown names
+    try {
+        await loginGuard.check(login, address);
+    } catch (err) {
+        if (err.status === 429) logService.addSecurityLogWarnEntry('Sign-in refused during a wait: ', login, ' from ', address);
+        throw err;
+    }
     const user = await User.findOne({ $or: [{ username: login }, { email: login }] }).select('+passwordHash');
     const passwordOk = await verifyPassword(password, user ? user.passwordHash : await getDummyHash());
 
     if (!user || !passwordOk || !user.active) {
-        logService.addSecurityLogWarnEntry('Failed login for ', login);
+        await loginGuard.failed(login, address);
+        logService.addSecurityLogWarnEntry('Failed login for ', login, ' from ', address);
         throw new HttpError(401, 'Invalid username or password');
     }
 
+    await loginGuard.succeeded(login, address);
     user.lastLoginAt = new Date();
     await user.save();
     logService.addSecurityLogInfoEntry('Successful login for ', user.username);

@@ -112,6 +112,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_ADMIN_USER` / `FREYA_ADMIN_EMAIL` / `FREYA_ADMIN_PWD` | `admin` / `admin@localhost` / random | The admin account created on first start |
 | `FREYA_LOGGING_ENABLED` / `FREYA_LOG_FOLDER` | `true` / `services/logService/logs` | File logging |
 | `FREYA_AUTH_ENABLED` | `true` | Set to `false` to skip token checks. For local development only: every request is then treated as an admin |
+| `FREYA_TRUSTED_PROXIES` | (empty) | Proxies in front of the API whose `X-Forwarded-For` is believed, comma separated addresses or networks (e.g. `127.0.0.1, 10.0.0.0/8`). Empty: the address of the connection is the client. It decides which address the limits of failed sign-ins count |
 | `FREYA_DNS_WRITE_ROLES` | `admin` | Roles that may change zones, records and the blocking, comma separated, e.g. `admin,user`. Every signed-in user may read them |
 | `FREYA_BLOCKLIST_REFRESH_CRON` | `0 4 * * *` | When the block lists are downloaded again, as a cron expression. Set it to an empty value to download only on request |
 | `FREYA_BLOCKLIST_MAX_SIZE_MB` | `64` | A block list that is larger than this is refused |
@@ -387,6 +388,18 @@ send the token with every request as `Authorization: Bearer <token>`.
 
 Every endpoint requires signing in, except `POST /auth/login`. Without a valid
 token the answer is 401, also for a path that does not exist.
+
+Failed sign-ins are limited, within a window of 15 minutes: one account from one
+address may fail 5 times, then waits 1 minute, and the wait doubles with each
+further failure up to 15 minutes; one account from all addresses together may
+fail 30 times, then waits 5 minutes (short on purpose, so that somebody who knows
+a user name can not lock its owner out for long); one address may fail 100 times
+for any accounts, then waits 15 minutes. During a wait `POST /auth/login` answers
+429 with `Retry-After`, before the password is checked and the same for every
+user name, also for the right password. A successful sign-in clears the counts of
+its account. The counts are kept in MongoDB (collection `loginattempts`, hashed
+keys), so several API processes on one database count together. Behind a reverse
+proxy set `FREYA_TRUSTED_PROXIES`, or every client counts as the proxy.
 
 The API is described in OpenAPI 3: `/api/docs` shows it with Swagger UI, and
 `/api/docs/openapi.json` serves it for other tools. These two hold no data and
