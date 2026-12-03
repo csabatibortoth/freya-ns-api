@@ -10,6 +10,8 @@ const blockRuleService = require('../services/blockingService/blockRuleService')
 const router = express.Router();
 // Every signed-in user may read the blocking; only these roles may change it.
 const canWrite = requireRole(...config.dnsWriteRoles);
+// The address of a block list can hold a token: only who may change the lists sees it whole (AES-24 review).
+const showUrl = (req) => ({ showUrl: config.dnsWriteRoles.includes(req.user?.role) });
 
 router.get('/settings', async (req, res) => {
     res.json(await blockingService.getSettings());
@@ -24,7 +26,7 @@ router.get('/check', async (req, res) => {
 });
 
 router.get('/lists', async (req, res) => {
-    res.json(await blockListService.listLists(req.query));
+    res.json(await blockListService.listLists(req.query, showUrl(req)));
 });
 
 router.post('/lists', canWrite, async (req, res) => {
@@ -38,7 +40,7 @@ router.post('/lists/refresh', canWrite, async (req, res) => {
 });
 
 router.get('/lists/:listId', async (req, res) => {
-    res.json(await blockListService.getList(req.params.listId));
+    res.json(await blockListService.getList(req.params.listId, showUrl(req)));
 });
 
 router.patch('/lists/:listId', canWrite, async (req, res) => {

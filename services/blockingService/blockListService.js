@@ -23,6 +23,9 @@ const refreshing = new Map();
 
 // What the API answers with: the stored list, and whether it is being downloaded right now.
 const present = (list) => ({ ...list, refreshing: refreshing.has(list.id) });
+// The address of a list can hold a secret (a download token in its path or query): only who may change the lists sees
+// it whole; everybody else gets the scheme and the host (AES-24 review).
+const forReader = (list, showUrl) => (showUrl ? list : { ...list, url: addressForLog(list.url) });
 
 async function findList(id) {
     if (!mongoose.isValidObjectId(id)) throw notFound();
@@ -153,7 +156,9 @@ async function refreshAllInBackground() {
 }
 
 // query: { page, limit, q, active, status, sort } - sort is a field name, prefixed with "-" for descending.
-async function listLists(query = {}) {
+// showUrl: false for a user who may not change the lists: the addresses are shortened, and q does not search them
+// (a search in the address would let a reader guess a token in it one character at a time).
+async function listLists(query = {}, { showUrl = true } = {}) {
     const filter = {};
     if (query.active !== undefined) filter.active = parseBoolean(query.active, 'active');
     if (query.status !== undefined) {
@@ -162,15 +167,15 @@ async function listLists(query = {}) {
     }
     if (typeof query.q === 'string' && query.q.trim()) {
         const pattern = new RegExp(escapeRegex(query.q.trim()), 'i');
-        filter.$or = [{ name: pattern }, { url: pattern }, { description: pattern }];
+        filter.$or = showUrl ? [{ name: pattern }, { url: pattern }, { description: pattern }] : [{ name: pattern }, { description: pattern }];
     }
 
-    const toPublic = (list) => present(BlockList.toPublic(list));
+    const toPublic = (list) => forReader(present(BlockList.toPublic(list)), showUrl);
     return findPage(BlockList, filter, parsePaging(query), parseSort(query, SORTABLE, 'name'), toPublic);
 }
 
-async function getList(id) {
-    return present((await findList(id)).toJSON());
+async function getList(id, { showUrl = true } = {}) {
+    return forReader(present((await findList(id)).toJSON()), showUrl);
 }
 
 // The domains of a list. query: { page, limit, q } - q is a part of the domain.
