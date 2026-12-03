@@ -397,7 +397,8 @@ a user name can not lock its owner out for long); one address may fail 100 times
 for any accounts, then waits 15 minutes. During a wait `POST /auth/login` answers
 429 with `Retry-After`, before the password is checked and the same for every
 user name, also for the right password. A successful sign-in clears the counts of
-its account. The counts are kept in MongoDB (collection `loginattempts`, hashed
+its account. The user name and the e-mail address of an account share one count,
+so switching between them gains nothing. The counts are kept in MongoDB (collection `loginattempts`, hashed
 keys), so several API processes on one database count together. Behind a reverse
 proxy set `FREYA_TRUSTED_PROXIES`, or every client counts as the proxy.
 

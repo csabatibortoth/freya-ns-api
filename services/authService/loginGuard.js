@@ -6,7 +6,8 @@
 // - one address for any account: after 100 failures a wait of 15 minutes (trying one password on many accounts).
 // While a wait runs, the sign-in is refused before the password is checked, with the same answer for every user
 // name, so it tells nothing about which accounts exist. A successful sign-in clears the counts of its account.
-// The counts are kept in MongoDB, so several server processes on one database count together.
+// The counts are kept in MongoDB, so several server processes on one database count together. `login` is the key of
+// the account (authService: its id when the account exists, else the name typed), so all names of one account count once.
 const crypto = require('crypto');
 
 const LoginAttempt = require('../../model/mongoDB/loginAttemptModel');

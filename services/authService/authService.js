@@ -50,23 +50,27 @@ async function authentication(creds, { ip } = {}) {
 
     const login = username.trim().toLowerCase();
     const address = ip || 'unknown';
+    // The failures are counted per ACCOUNT, not per name typed (AES-18 review): the user name and the e-mail address of
+    // one account share one count, so switching between them gains nothing. A name that is no account is counted as
+    // itself. Both get the same limits, waits and answers, so the counting tells nothing about which accounts exist.
+    const user = await User.findOne({ $or: [{ username: login }, { email: login }] }).select('+passwordHash');
+    const account = user ? `user:${user._id}` : `name:${login}`;
     // a wait that runs refuses before the password is looked at: the same for known and unknown names
     try {
-        await loginGuard.check(login, address);
+        await loginGuard.check(account, address);
     } catch (err) {
         if (err.status === 429) logService.addSecurityLogWarnEntry('Sign-in refused during a wait: ', login, ' from ', address);
         throw err;
     }
-    const user = await User.findOne({ $or: [{ username: login }, { email: login }] }).select('+passwordHash');
     const passwordOk = await verifyPassword(password, user ? user.passwordHash : await getDummyHash());
 
     if (!user || !passwordOk || !user.active) {
-        await loginGuard.failed(login, address);
+        await loginGuard.failed(account, address);
         logService.addSecurityLogWarnEntry('Failed login for ', login, ' from ', address);
         throw new HttpError(401, 'Invalid username or password');
     }
 
-    await loginGuard.succeeded(login, address);
+    await loginGuard.succeeded(account, address);
     user.lastLoginAt = new Date();
     await user.save();
     logService.addSecurityLogInfoEntry('Successful login for ', user.username);

@@ -128,6 +128,38 @@ withDb('the route: known and unknown names get the same answers, a wait has Retr
     });
 });
 
+withDb('the user name and the e-mail address of one account share its counts: alternating them, also from many addresses, gains nothing', async () => {
+    await withServer(async (login) => {
+        // one address: 5 free failures in all, whichever name is used
+        const names = ['ada', 'ada@example.com', 'ADA', ' Ada@Example.com '];
+        const fromOne = [];
+        for (let i = 0; i < 7; i += 1) fromOne.push((await login(names[i % names.length], 'wrong-password')).status);
+        assert.deepEqual(fromOne, [401, 401, 401, 401, 401, 401, 429]);
+        assert.equal((await login('ada@example.com', 'right-password')).status, 429, 'the other name of the account waits too');
+    });
+    await LoginAttempt.deleteMany({});
+    // many addresses: the account count of 30 is one count for both names
+    for (let i = 0; i < 31; i += 1) {
+        await assert.rejects(authService.authentication({ username: i % 2 ? 'ada' : 'ada@example.com', password: 'wrong-password' }, { ip: `198.51.100.${i}` }), { status: 401 });
+    }
+    await assert.rejects(authService.authentication({ username: 'ada', password: 'right-password' }, { ip: '203.0.113.77' }), { status: 429 });
+    await assert.rejects(authService.authentication({ username: 'ada@example.com', password: 'right-password' }, { ip: '203.0.113.78' }), { status: 429 });
+    await assert.rejects(authService.authentication({ username: 'nobody', password: 'wrong-password' }, { ip: '203.0.113.79' }), { status: 401 }, 'other names go on');
+});
+
+withDb('a name that is no account is counted as itself, with the same limits and answers as a real one', async () => {
+    const statuses = async (name, ip) => {
+        const out = [];
+        for (let i = 0; i < 7; i += 1) {
+            try { await authService.authentication({ username: name, password: 'wrong-password' }, { ip }); out.push(200); } catch (err) { out.push(err.status); }
+        }
+        return out;
+    };
+    assert.deepEqual(await statuses('ghost', '198.51.100.30'), [401, 401, 401, 401, 401, 401, 429]);
+    assert.deepEqual(await statuses('ghost@example.com', '198.51.100.30'), [401, 401, 401, 401, 401, 401, 429], 'two unknown names: two counts');
+    assert.deepEqual(await statuses('ada', '198.51.100.31'), [401, 401, 401, 401, 401, 401, 429], 'a real name: the same');
+});
+
 withDb('X-Forwarded-For is ignored when no proxy is trusted: changing it on every try is still one address', async () => {
     await withServer(async (login) => {
         const out = [];
