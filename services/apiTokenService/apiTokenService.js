@@ -206,7 +206,7 @@ async function resolve(bearer, ip, onDenied = () => {}) {
     if (!token.lastUsedAt || Date.now() - token.lastUsedAt.getTime() > USED_EVERY_MS) {
         ApiToken.updateOne({ _id: token._id }, { $set: { lastUsedAt: new Date() } }).catch(() => {});
     }
-    return { user, token: { id: String(token._id), name: token.name, scopes: token.scopes, zones: (token.zones ?? []).map(String) } };
+    return { user, token: { id: String(token._id), name: token.name, scopes: token.scopes, zones: (token.zones ?? []).map(String), expiresAt: token.expiresAt } };
 }
 
 module.exports = { PREFIX, SCOPES, MAX_LIFE_DAYS, isToken, createToken, listTokens, revokeToken, revokeAll, resolve, parseNetwork, fromNetworks };

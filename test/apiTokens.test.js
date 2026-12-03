@@ -161,6 +161,7 @@ withDb('a token does what its scopes allow AND its owner may do; never admin thi
     const me = await call(reader, 'GET', '/auth/me');
     assert.equal(me.status, 200);
     assert.deepEqual([me.body.username, me.body.token.scopes], ['ada', ['zones:read']]);
+    assert.ok(Date.parse(me.body.token.expiresAt) > Date.now(), 'and when it expires');
 
     const writer = (await mint('evan', { scopes: ['zones:write', 'blocking:read'] })).token;
     assert.equal((await call(writer, 'PATCH', `/zones/${ids['a.example']}`, { ttl: -1 })).status, 400, 'let through to the validation');
