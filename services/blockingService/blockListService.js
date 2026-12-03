@@ -141,18 +141,36 @@ async function refreshList(id) {
     return present(updated);
 }
 
-// Downloads every active list, one after the other. Resolves to the number of lists.
+// Downloads every active list, one after the other. Resolves to { lists, failed }: the number of lists, and of those
+// whose download failed (the error is recorded with the list).
 async function refreshAll() {
     const lists = await BlockList.find({ active: true }).select('_id').lean();
-    for (const list of lists) await (refreshing.get(String(list._id)) ?? queueRefresh(list._id));
-    return lists.length;
+    let failed = 0;
+    for (const list of lists) {
+        const updated = await (refreshing.get(String(list._id)) ?? queueRefresh(list._id));
+        if (updated?.status === 'error') failed++;
+    }
+    return { lists: lists.length, failed };
 }
 
-// Starts the download of every active list, and answers at once with the number of lists.
+// Starts the download of every active list, and answers at once with the number of lists. done: resolves to the
+// result of refreshAll() when they are all done (never rejects; null when something else went wrong).
 async function refreshAllInBackground() {
     const started = await BlockList.countDocuments({ active: true });
-    refreshAll().catch((err) => logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err));
-    return { started };
+    const done = refreshAll().catch((err) => {
+        logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err);
+        return null;
+    });
+    return { started, done };
+}
+
+// The refresh of the schedule, audited first as the server (AES-22): when the event can not be written, nothing is
+// downloaded. A list whose download failed makes the event failed; its error stays with the list, not in the audit.
+function scheduledRefresh() {
+    return require('../auditService/auditService').run(
+        'blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, refreshAll,
+        { details: (result) => result, outcome: (result) => (result.failed ? 'failed' : 'ok') }
+    );
 }
 
 // query: { page, limit, q, active, status, sort } - sort is a field name, prefixed with "-" for descending.
@@ -243,12 +261,8 @@ function startSchedule() {
     if (!expression) return null;
     if (!cron.validate(expression)) throw new Error(`FREYA_BLOCKLIST_REFRESH_CRON is not a cron expression: ${expression}`);
 
-    // audited first, as every change (AES-22 review): when the event can not be written, nothing is downloaded
-    const audited = () => require('../auditService/auditService').run(
-        'blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, refreshAll, (count) => ({ lists: count })
-    );
     return cron.schedule(expression, () => {
-        audited().catch((err) => logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err));
+        scheduledRefresh().catch((err) => logService.addErrorLogErrorEntry('Block list refresh failed: ', err.stack || err));
     });
 }
 
@@ -262,5 +276,6 @@ module.exports = {
     refreshList,
     refreshAll,
     refreshAllInBackground,
+    scheduledRefresh,
     startSchedule,
 };

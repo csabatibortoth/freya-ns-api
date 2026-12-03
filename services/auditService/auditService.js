@@ -133,7 +133,17 @@ function audited(action, { kind = null, param = null } = {}) {
                 if (hidden.name) set['target.name'] = short(hidden.name);
             }
             // also when the sweep already called it unknown: a slow change that finished after all has its outcome
-            track(AuditEvent.updateOne({ _id: event._id, outcome: { $in: ['pending', 'unknown'] } }, { $set: set }));
+            const write = (fields) => track(AuditEvent.updateOne({ _id: event._id, outcome: { $in: ['pending', 'unknown'] } }, { $set: fields }));
+            // A route can tell that the change failed although its answer is a success (a block list whose download
+            // failed is answered with the list and its error): res.locals.auditOutcome = 'failed'. A change that goes
+            // on after the answer (a download in the background) sets res.locals.auditLater, a promise of its outcome:
+            // the event stays pending until then.
+            if (res.statusCode < 400 && res.locals.auditOutcome) set.outcome = res.locals.auditOutcome;
+            const later = res.statusCode < 400 ? res.locals.auditLater : null;
+            if (!later) return write(set);
+            const { outcome: _pending, ...known } = set;
+            write(known);
+            track(Promise.resolve(later).then((outcome) => write({ outcome: outcome || 'ok' }), () => write({ outcome: 'failed' })));
         });
         next();
     };
@@ -169,9 +179,11 @@ async function begin(action, { actor = { id: null, username: null, via: 'system'
 /**
  * A change of the server's own (a schedule): begin(), the work, then its outcome. When the event can not be
  * written, the work is NOT done and the 503 error is thrown. A failure of the work is recorded as failed (without
- * its message, which may hold internals) and thrown again. resultDetails(result) may add details of what was done.
+ * its message, which may hold internals) and thrown again. Of a result:
+ *   details(result) - details of what was done; outcome(result) - 'failed' for work that reports a failure in its
+ *   result instead of throwing (a block-list download records its error on the list).
  */
-async function run(action, options, work, resultDetails = () => undefined) {
+async function run(action, options, work, { details: resultDetails = () => undefined, outcome: resultOutcome = () => 'ok' } = {}) {
     const finish = await begin(action, options);
     let result;
     try {
@@ -181,7 +193,7 @@ async function run(action, options, work, resultDetails = () => undefined) {
         throw err;
     }
     const more = resultDetails(result);
-    await finish({ outcome: 'ok', details: more ? { ...(options?.details ?? {}), ...more } : options?.details });
+    await finish({ outcome: resultOutcome(result) || 'ok', details: more ? { ...(options?.details ?? {}), ...more } : options?.details });
     return result;
 }
 

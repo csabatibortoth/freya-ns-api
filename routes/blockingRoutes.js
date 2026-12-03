@@ -37,7 +37,10 @@ router.post('/lists', audited('blocklist.create', { kind: 'blocklist' }), canWri
 
 // Answers at once; the lists are downloaded in the background.
 router.post('/lists/refresh', audited('blocklist.refresh', { kind: 'blocklist' }), canWrite, async (req, res) => {
-    res.status(202).json(await blockListService.refreshAllInBackground());
+    const { started, done } = await blockListService.refreshAllInBackground();
+    // the audit event gets its outcome when the downloads are done: failed when one of them failed (AES-22 review)
+    res.locals.auditLater = done.then((result) => (!result || result.failed ? 'failed' : 'ok'));
+    res.status(202).json({ started });
 });
 
 router.get('/lists/:listId', async (req, res) => {
@@ -55,7 +58,10 @@ router.delete('/lists/:listId', audited('blocklist.delete', { kind: 'blocklist',
 
 // Answers when the download is done; its outcome is the status of the list.
 router.post('/lists/:listId/refresh', audited('blocklist.refresh', { kind: 'blocklist', param: 'listId' }), canWrite, async (req, res) => {
-    res.json(await blockListService.refreshList(req.params.listId));
+    const list = await blockListService.refreshList(req.params.listId);
+    // answered with the list and its error: for the audit, a failed download is a failed change (AES-22 review)
+    if (list.status === 'error') res.locals.auditOutcome = 'failed';
+    res.json(list);
 });
 
 router.get('/lists/:listId/entries', async (req, res) => {

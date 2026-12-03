@@ -340,7 +340,7 @@ withDb('a flood from many addresses stays bounded: one summary for the minute ov
 
 withDb('a change of a schedule is audited first: not done when the event can not be written, failed when it fails', async (t) => {
     let done = 0;
-    const result = await auditService.run('blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, async () => { done++; return 3; }, (count) => ({ lists: count }));
+    const result = await auditService.run('blocklist.refresh', { target: { kind: 'blocklist', name: 'every active list' }, details: { trigger: 'schedule' } }, async () => { done++; return 3; }, { details: (count) => ({ lists: count }) });
     assert.equal(result, 3);
     await assert.rejects(auditService.run('certificate.renew', { details: { trigger: 'schedule' } }, async () => { throw new Error('authority says no: https://acme.example/secret'); }), /authority says no/);
     await auditService.settled();
@@ -374,4 +374,36 @@ withDb('the first admin is created only with its audit event', async (t) => {
     assert.equal(await User.countDocuments({ username: config.defaultAdminUser }), 1);
     const [event] = await events({ action: 'user.create' });
     assert.deepEqual([event.outcome, event.actor.via, event.target.name, event.details.reason], ['ok', 'system', config.defaultAdminUser, 'first admin, created at start-up']);
+});
+
+withDb('a block-list download that fails is audited as failed: manual, all, and by the schedule; its error is not stored', async () => {
+    const BlockList = require('../model/mongoDB/blockListModel');
+    const blockListService = require('../services/blockingService/blockListService');
+    const admin = await signIn('ada', NEW_PASSWORD);
+    // a private address: the download is refused (AES-24) without any network, and the list records the error
+    const created = await call(admin, 'POST', '/blocking/lists', { name: 'Unreachable', url: 'http://127.0.0.1:9/hosts.txt', active: true });
+    assert.equal(created.status, 201);
+    const id = created.body.id;
+    for (let i = 0; i < 50 && (await BlockList.findById(id).lean()).status === 'pending'; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    await AuditEvent.deleteMany({});
+
+    const one = await call(admin, 'POST', `/blocking/lists/${id}/refresh`);
+    assert.equal(one.status, 200);
+    assert.equal(one.body.status, 'error');
+
+    const all = await call(admin, 'POST', '/blocking/lists/refresh');
+    assert.equal(all.status, 202);
+    await auditService.settled(); // the event of "all" gets its outcome when the downloads are done
+
+    await blockListService.scheduledRefresh();
+    await auditService.settled();
+
+    const list = await events({ action: 'blocklist.refresh' });
+    assert.deepEqual(list.map((event) => [event.actor.via, event.outcome]), [['token', 'failed'], ['token', 'failed'], ['system', 'failed']]);
+    assert.deepEqual(list[2].details, { trigger: 'schedule', lists: 1, failed: 1 });
+    const stored = JSON.stringify(list);
+    const { lastError } = await BlockList.findById(id).lean();
+    assert.ok(lastError, 'the error is recorded with the list');
+    assert.ok(!stored.includes(lastError) && !stored.includes('127.0.0.1:9'), 'and not in the audit');
+    await BlockList.deleteOne({ _id: id });
 });
