@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.6.1. It is the administrative
+Management API for the Freya DNS server, version 2.7.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1079,6 +1079,27 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.7.0
+
+#### Security
+
+- **Sign-in limits.** Failed sign-ins are counted per account from one address (5 free, then a wait from 1 minute that doubles up to 15), per account from all addresses (30, then 5 minutes) and per address (100, then 15 minutes), in MongoDB (new collection `loginattempts`, hashed keys). The user name and the e-mail address of an account share one count. While an account waits, the sign-in is refused like a wrong password, also for the right one and in the same time, so the waits do not show which accounts exist or which names belong together; while an address waits, the answer is 429 with `Retry-After`. See [Authentication](#authentication).
+- **Behind a reverse proxy** set `FREYA_TRUSTED_PROXIES` (addresses or networks): only then is `X-Forwarded-For` believed. Without it every client counts as the proxy's address.
+- **Block lists are downloaded safely.** Only `http`/`https`, from public addresses only (checked on every redirect, the connection goes to the address that was checked), at most 3 redirects, a time limit, and the size limit also counts what a compressed answer unpacks to. A list served from your own network needs `FREYA_BLOCKLIST_ALLOW_NETWORKS`. An address with a user name or password is refused.
+- **Block-list addresses can hold a token:** the logs show only the scheme and host, and users outside `FREYA_DNS_WRITE_ROLES` get the short form (`https://example.com/…`) and can not search in the address. See [Block lists](#block-lists).
+- **Dependencies:** node-forge 1.4.4, mongoose 9.13.1, mssql 12.8.4, nodemailer 10.6.3, router 2.3.0; `njord-ns-server` now comes from the npm registry (no git dependency); `bestzip` (unused) removed. `npm audit --omit=dev`: 0.
+
+#### Upgrading
+
+- An installation that reads block lists from the LAN must set `FREYA_BLOCKLIST_ALLOW_NETWORKS` (e.g. `192.168.2.0/24`), or those lists fail to download with "not a public address".
+- Behind a reverse proxy, set `FREYA_TRUSTED_PROXIES`, or the sign-in limits count all clients as one address.
+- Read-only API clients that used the `url` of a block list get only its scheme and host now.
+
+#### Changed
+
+- The repository no longer carries `node_modules`: `npm install` brings them. The published npm package never did.
+- Tests run on Gitea Actions with MongoDB and report `npm audit` of the production dependencies; the logs of a test run go to the temp folder.
 
 ### 2.6.1
 
