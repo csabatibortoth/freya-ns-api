@@ -174,6 +174,7 @@ const schemas = {
         properties: {
             username: { type: 'string', description: 'The username or the e-mail address', example: 'admin' },
             password: { type: 'string', format: 'password' },
+            session: { type: 'string', enum: ['cookie'], description: 'A browser: the token is set as an HttpOnly cookie and not answered; needs the header X-CSRF-Protection: 1' },
         },
     },
     Login: {

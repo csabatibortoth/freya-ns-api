@@ -7,6 +7,7 @@ const User = require('../../model/mongoDB/userModel');
 const HttpError = require('../httpError');
 const logService = require('../logService/logService');
 const loginGuard = require('./loginGuard');
+const session = require('./session');
 const auditService = require('../auditService/auditService');
 
 const scrypt = promisify(crypto.scrypt);
@@ -101,8 +102,19 @@ async function authenticate(req, res, next) {
         return next();
     }
 
-    const [scheme, token] = (req.headers.authorization || '').split(' ');
-    if (scheme !== 'Bearer' || !token) throw new HttpError(401, 'Authentication token is missing');
+    const [scheme, bearer] = (req.headers.authorization || '').split(' ');
+    // A Bearer header wins (scripts, API tokens); else the session cookie of the browser (AES-17), whose changes must
+    // carry the CSRF header and come from this server's origin
+    let token = scheme === 'Bearer' && bearer ? bearer : null;
+    if (!token && !req.headers.authorization) {
+        token = session.readToken(req);
+        if (token) {
+            req.sessionCookie = true;
+            if (token.startsWith('odin_')) throw new HttpError(401, 'Authentication token is invalid or expired'); // an API token is never a cookie
+            if (session.needsCsrf(req)) session.checkCsrf(req);
+        }
+    }
+    if (!token) throw new HttpError(401, 'Authentication token is missing');
 
     // An API token (AES-20): its owner's CURRENT rights, limited by the token's scopes (see access.can)
     const apiTokens = require('../apiTokenService/apiTokenService');

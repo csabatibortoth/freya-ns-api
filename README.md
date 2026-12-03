@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.9.0. It is the administrative
+Management API for the Freya DNS server, version 2.10.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -112,6 +112,8 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_ADMIN_USER` / `FREYA_ADMIN_EMAIL` / `FREYA_ADMIN_PWD` | `admin` / `admin@localhost` / random | The admin account created on first start |
 | `FREYA_LOGGING_ENABLED` / `FREYA_LOG_FOLDER` | `true` / `services/logService/logs` | File logging |
 | `FREYA_AUTH_ENABLED` | `true` | Set to `false` to skip token checks. For local development only: every request is then treated as an admin |
+| `FREYA_PUBLIC_ORIGIN` | (empty) | The address of this server as a browser opens it, e.g. `https://dns.home.lan`: a change made with the session cookie must come from exactly this origin. Empty: the origin of the request |
+| `FREYA_SESSION_COOKIE` | `freya_session` | The name of the browser's session cookie (`__Host-` is put before it on HTTPS) |
 | `FREYA_TRUSTED_PROXIES` | (empty) | Proxies in front of the API whose `X-Forwarded-For` is believed, comma separated addresses or networks (e.g. `127.0.0.1, 10.0.0.0/8`). Empty: the address of the connection is the client. It decides which address the limits of failed sign-ins count |
 | `FREYA_DNS_WRITE_ROLES` | `admin` | Roles that may change zones, records and the blocking, comma separated, e.g. `admin,user`. Every signed-in user may read them |
 | `FREYA_BLOCKLIST_REFRESH_CRON` | `0 4 * * *` | When the block lists are downloaded again, as a cron expression. Set it to an empty value to download only on request |
@@ -388,6 +390,15 @@ certificate authority refused, with its reason.
 All paths are under `/api`. Requests and responses are JSON. After logging in,
 send the token with every request as `Authorization: Bearer <token>`.
 
+A browser signs in with `{ username, password, session: "cookie" }` instead: the token is then set as an
+HttpOnly cookie (`freya_session`, or `__Host-freya_session` with `Secure` on HTTPS; `FREYA_SESSION_COOKIE` names it)
+with `SameSite=Strict`, and is not in the answer, so a script in the page can not read it. Such a sign-in, and every
+change (POST, PUT, PATCH, DELETE) that comes with the cookie, must carry the header `X-CSRF-Protection: 1`, and its
+`Origin`, when the browser sends one, must be exactly the origin of this server: `FREYA_PUBLIC_ORIGIN` when set,
+else the scheme and host of the request (behind a proxy of `FREYA_TRUSTED_PROXIES` from its `X-Forwarded-Proto` and
+`X-Forwarded-Host`). An `Origin` of `null`, or one that can not be read, is refused. A Bearer header wins over the
+cookie and needs neither. Signing out clears the cookie.
+
 Every endpoint requires signing in, except `POST /auth/login`. Without a valid
 token the answer is 401, also for a path that does not exist.
 
@@ -416,7 +427,7 @@ are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
 | Method | Path | Who | Purpose |
 | --- | --- | --- | --- |
 | GET | `/` | signed in | Welcome message and version |
-| POST | `/auth/login` | anyone | `{ username, password }` returns a token. The username may also be the e-mail address |
+| POST | `/auth/login` | anyone | `{ username, password }` returns a token. The username may also be the e-mail address. With `session: "cookie"` (and the header `X-CSRF-Protection: 1`) the token is set as an HttpOnly cookie instead |
 | GET | `/auth/me` | signed in | The current user (with an API token also `token`: its id, name, scopes, zones) |
 | POST | `/auth/logout` | signed in (not an API token) | Ends every session of the current user; with `{ "everywhere": true }` also every API token |
 
@@ -1171,6 +1182,17 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.10.0
+
+#### New
+
+- **The browser session as an HttpOnly cookie** (AES-17): `POST /auth/login` with `session: "cookie"` sets the token as a cookie that scripts can not read (`HttpOnly`, `SameSite=Strict`, `Secure` and the `__Host-` prefix on HTTPS) and does not send it in the answer. Changes made with the cookie need `X-CSRF-Protection: 1` and the exact origin of the server (`FREYA_PUBLIC_ORIGIN`, or the request's own; through a trusted proxy its forwarded scheme and host). Bearer tokens work as before and win over the cookie.
+- Settings `FREYA_PUBLIC_ORIGIN` and `FREYA_SESSION_COOKIE`.
+
+#### Upgrading
+
+- Nothing to do for scripts. A client that wants the cookie signs in with `session: "cookie"` and sends `X-CSRF-Protection: 1` with its changes. Behind a reverse proxy with HTTPS, set `FREYA_TRUSTED_PROXIES` (or `FREYA_PUBLIC_ORIGIN`), or the browser's changes are refused as coming from another site.
 
 ### 2.9.0
 

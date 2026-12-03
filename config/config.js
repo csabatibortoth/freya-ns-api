@@ -12,6 +12,15 @@ const number = (value, fallback) => {
 };
 
 // "user", the role of older versions, is read as "reader" (AES-21): a setting that named it keeps its meaning
+// "https://dns.home.lan:8443/" -> "https://dns.home.lan:8443"; anything that is not an http(s) origin -> null
+const origin = (value) => {
+    try {
+        const url = new URL(String(value ?? '').trim());
+        return ['http:', 'https:'].includes(url.protocol) ? url.origin : null;
+    } catch {
+        return null;
+    }
+};
 const roles = (value) => [...new Set(value.split(',').map((role) => role.trim()).filter(Boolean).map((role) => (role === 'user' ? 'reader' : role)))];
 
 module.exports = Object.freeze({
@@ -73,7 +82,7 @@ module.exports = Object.freeze({
     acmeDnsWait: number(env.FREYA_ACME_DNS_WAIT, 120),
     // letsencrypt: where the account key, the private key and the certificate are kept.
     acmeFolder: env.FREYA_ACME_FOLDER || 'sslcert/letsencrypt',
-    version: '2.9.0',
+    version: '2.10.0',
     type: env.FREYA_TYPE || 'DEV',
 
     modelServerType: 'MNG',
@@ -93,6 +102,11 @@ module.exports = Object.freeze({
     // Proxies in front of the API whose X-Forwarded-For is believed, comma separated addresses or networks
     // (e.g. 127.0.0.1, 10.0.0.0/8). Empty: the address of the connection is the client (AES-18).
     trustedProxies: String(env.FREYA_TRUSTED_PROXIES ?? '').split(',').map((item) => item.trim()).filter(Boolean),
+    // The address of this server as a browser opens it, e.g. https://dns.home.lan (AES-17): a change that comes with
+    // the session cookie must come from exactly this origin. Empty: the origin of the request itself.
+    publicOrigin: origin(env.FREYA_PUBLIC_ORIGIN),
+    // The name of the session cookie of the browser (__Host-<name> on HTTPS)
+    sessionCookie: /^[A-Za-z0-9_-]{1,64}$/.test(env.FREYA_SESSION_COOKIE ?? '') ? env.FREYA_SESSION_COOKIE : 'freya_session',
 
     // Roles that may change zones, records and the blocking, comma separated. Every signed-in user may read them.
     // editor is the role that changes them (AES-21): always in the list
