@@ -104,6 +104,18 @@ async function authenticate(req, res, next) {
     const [scheme, token] = (req.headers.authorization || '').split(' ');
     if (scheme !== 'Bearer' || !token) throw new HttpError(401, 'Authentication token is missing');
 
+    // An API token (AES-20): its owner's CURRENT rights, limited by the token's scopes (see access.can)
+    const apiTokens = require('../apiTokenService/apiTokenService');
+    if (apiTokens.isToken(token)) {
+        const found = await apiTokens.resolve(token, req.ip, (owner, reason) => {
+            logService.addSecurityLogWarnEntry('API token refused (', reason, ') from ', req.ip);
+            auditService.recordSignIn({ action: 'token.use', outcome: 'denied', user: owner, ip: req.ip, reason, via: 'apiToken' });
+        });
+        req.user = await asRequestUser(found.user);
+        req.user.token = found.token;
+        return next();
+    }
+
     let payload;
     try {
         payload = jwt.verify(token, config.secret, { algorithms: [JWT_ALGORITHM] });
@@ -117,25 +129,45 @@ async function authenticate(req, res, next) {
         throw new HttpError(401, 'Authentication token is no longer valid');
     }
 
-    // an admin only when the last-admin guard counts them too (AES-21): a change cut short fails closed, as a reader
-    let role = user.role;
-    if (role === 'admin' && !(await require('../userService/adminGuard').isCounted(user._id))) role = 'reader';
-    req.user = { id: String(user._id), username: user.username, role, allZones: user.allZones, zones: user.zones ?? [] };
+    req.user = await asRequestUser(user);
     next();
 }
 
+// req.user of a signed-in user. An admin only when the last-admin guard counts them too (AES-21): a change cut short
+// fails closed, as a reader.
+async function asRequestUser(user) {
+    let role = user.role;
+    if (role === 'admin' && !(await require('../userService/adminGuard').isCounted(user._id))) role = 'reader';
+    return { id: String(user._id), username: user.username, role, allZones: user.allZones, zones: user.zones ?? [] };
+}
+
+const refuseToken = (req) => {
+    if (req.user?.token) throw new HttpError(403, 'An API token can not do this');
+};
+
+// For people of these roles. An API token is refused (a token never carries an admin's rights, AES-20), unless
+// `scope` is given: then a token with that scope whose owner has one of the roles may.
 function requireRole(...roles) {
+    return roleCheck(null, roles);
+}
+function requireRoleOrScope(scope, ...roles) {
+    return roleCheck(scope, roles);
+}
+function roleCheck(scope, roles) {
     const check = (req, res, next) => {
+        // a token limited to some zones never reaches what belongs to no zone (monitoring, the export)
+        if (req.user?.token && !(scope && req.user.token.scopes.includes(scope) && !req.user.token.zones?.length)) refuseToken(req);
         if (!roles.includes(req.user?.role)) throw new HttpError(403, 'You are not allowed to do this');
         next();
     };
     // the route inventory test finds the checks by this mark
-    check.authorizes = roles;
+    check.authorizes = scope ? [...roles, scope] : roles;
     return check;
 }
 
-// Lets a user through for their own record, and admins for any record.
+// Lets a user through for their own record, and admins for any record; never an API token.
 function requireSelfOrAdmin(req, res, next) {
+    refuseToken(req);
     if (req.user?.role !== 'admin' && req.user?.id !== req.params.id) {
         throw new HttpError(403, 'You are not allowed to do this');
     }
@@ -154,6 +186,7 @@ module.exports = {
     authentication,
     authenticate,
     requireRole,
+    requireRoleOrScope,
     requireSelfOrAdmin,
     revokeTokens,
 };

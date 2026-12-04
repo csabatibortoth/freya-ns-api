@@ -1,18 +1,20 @@
 const express = require('express');
 
 const config = require('../config/config');
-const { requireRole } = require('../services/authService/authService');
+const { requireRole, requireRoleOrScope } = require('../services/authService/authService');
 const { audited } = require('../services/auditService/auditService');
 const monitoringService = require('../services/monitoringService/monitoringService');
 
 // Signing in is enforced for the whole API in app.js. The queries show what every client looks up,
 // so the whole of the monitoring is for these roles only.
 const router = express.Router();
+// changes: people of these roles; reads also an API token with monitoring:read (AES-20) of such a person
 const allowed = requireRole(...config.monitoringRoles);
+const readers = requireRoleOrScope('monitoring:read', ...config.monitoringRoles);
 // Reads are checked here for the whole router; a change is checked in its route, after its audit event is written,
 // so that a refused change is in the audit trail too.
-const readsAllowed = (req, res, next) => (['GET', 'HEAD'].includes(req.method) ? allowed(req, res, next) : next());
-readsAllowed.authorizes = allowed.authorizes; // for the route inventory test: it checks the reads of every route below
+const readsAllowed = (req, res, next) => (['GET', 'HEAD'].includes(req.method) ? readers(req, res, next) : next());
+readsAllowed.authorizes = readers.authorizes; // for the route inventory test: it checks the reads of every route below
 router.use(readsAllowed);
 
 router.get('/metrics', async (req, res) => {

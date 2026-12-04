@@ -39,6 +39,8 @@ const userSchema = new mongoose.Schema(
         passwordHash: { type: String, required: true, select: false },
         // Bumped whenever existing tokens must stop working (password change, logout everywhere).
         tokenVersion: { type: Number, default: 0 },
+        // Bumped when every API token of the user must stop working (AES-20); a change of the role or of two-factor does not.
+        apiTokenEpoch: { type: Number, default: 0 },
         lastLoginAt: { type: Date, default: null },
     },
     { timestamps: true }
@@ -53,6 +55,7 @@ function toPublic(doc, ret) {
     delete ret.__v;
     delete ret.passwordHash;
     delete ret.tokenVersion;
+    delete ret.apiTokenEpoch;
     return ret;
 }
 

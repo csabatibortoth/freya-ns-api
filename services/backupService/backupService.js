@@ -285,7 +285,8 @@ class Import {
         if (!this.overwrite || found.id === this.actor?.id) return 'skipped';
 
         found.set(fields);
-        found.tokenVersion += 1; // the tokens of the account as it was stop working
+        found.tokenVersion += 1; // the sessions of the account as it was stop working
+        found.apiTokenEpoch = (found.apiTokenEpoch ?? 0) + 1; // and its API tokens (AES-20)
         // the guard first when the user stops being an admin, last when they become one (AES-21)
         if (!adminGuard.isEffectiveAdmin(found)) await adminGuard.removeAdmin(found._id);
         await found.save();
@@ -318,6 +319,7 @@ async function importData(document, query = {}, actor) {
 }
 
 module.exports = {
+    parseInclude,
     exportData,
     importData,
 };

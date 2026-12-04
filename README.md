@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.8.0. It is the administrative
+Management API for the Freya DNS server, version 2.9.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -417,8 +417,46 @@ are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
 | --- | --- | --- | --- |
 | GET | `/` | signed in | Welcome message and version |
 | POST | `/auth/login` | anyone | `{ username, password }` returns a token. The username may also be the e-mail address |
-| GET | `/auth/me` | signed in | The current user |
-| POST | `/auth/logout` | signed in | Revokes every token of the current user |
+| GET | `/auth/me` | signed in | The current user (with an API token also `token`: its id, name, scopes, zones) |
+| POST | `/auth/logout` | signed in (not an API token) | Ends every session of the current user; with `{ "everywhere": true }` also every API token |
+
+### API tokens
+
+Scripts and secondaries use an API token instead of a person's password: named, with scopes, an expiry of at most
+365 days, optionally limited to some zones and to some networks. It looks like `odin_<id>_<secret>` and is sent like
+a session: `Authorization: Bearer odin_...`. It is shown once, when it is made; the server keeps only a SHA-256 of
+the secret.
+
+| Method | Path | Who | Purpose |
+| --- | --- | --- | --- |
+| GET | `/tokens` | signed in | Your tokens (never their secrets), with `state`: active, expired, revoked |
+| POST | `/tokens` | signed in | `{ name, scopes, expiresAt, zones?, networks? }`: the answer holds `token`, the only time it is shown |
+| DELETE | `/tokens/:tokenId` | signed in | Revoke one of your tokens |
+| GET | `/users/:id/tokens` | admin | A user's tokens |
+| DELETE | `/users/:id/tokens/:tokenId` | admin | Revoke a user's token |
+| POST | `/users/:id/tokens/revoke-all` | admin or self | Every token of the user stops working |
+
+Scopes: `zones:read`, `zones:write` (the zones, their records and the standalone records), `blocking:read`,
+`blocking:write`, `monitoring:read`, `backup:export` (a secondary's synchronization) and `users:export` (with
+`backup:export`: the export may include the users with their password hashes). There is no admin scope.
+
+Rules worth knowing:
+
+- A token may do what its scopes allow **and** its owner may do at the time of the request: a demoted owner's
+  tokens lose the rights at once. Nobody can give a token more than they may do themselves; `backup:export` and
+  `users:export` are for admins only.
+- A token never does what only an admin may do (users, settings, certificate, import, audit trail), except
+  `backup:export`. A token can not make, list or revoke tokens, change a password or sign out: that needs a person
+  who signed in.
+- A token limited to `zones` sees only those zones, and nothing that belongs to no zone: not the standalone records,
+  the blocking, the monitoring or the export. Such a token can not be given `blocking:*`, `monitoring:read`,
+  `backup:export` or `users:export` (400).
+- Every token of a user stops working when the user changes or gets a new password, is deactivated, deleted, signs
+  out with `everywhere`, or when an admin revokes all their tokens. A role change does not end them (see above), and
+  neither does a plain sign-out.
+- A refused token is answered 401 with the same message, whatever the reason (unknown, wrong, expired, revoked, from
+  another network), and audited as `token.use` denied with the reason. Making and revoking tokens are audited, and a
+  change made with a token names it in the event (`actor.via: apiToken`, `details.apiToken`: its id).
 
 ### Users
 
@@ -466,8 +504,8 @@ Rules worth knowing:
   `admin` and the guard counts them. A change that was cut short between the two writes (the server stopped) leaves
   a user that is shown with `adminPending: true` and acts as a reader: saving it again, as admin or with another
   role, finishes it.
-- Changing a password or the role, logging out, deactivating or deleting a user invalidates that user's tokens
-  immediately.
+- Changing a password or the role, logging out, deactivating or deleting a user ends that user's sessions
+  immediately. For the API tokens see [API tokens](#api-tokens).
 
 ### Zones
 
@@ -900,7 +938,8 @@ a client are counted since it was first seen.
 ### Export and import
 
 Moves the configuration of a system to another one. Both are for the `admin`
-role only.
+role only; the export also for an admin's API token with `backup:export` (a secondary), and with the users only
+when the token also has `users:export`.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -1132,6 +1171,23 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.9.0
+
+#### New
+
+- **API tokens** (AES-20): named credentials for scripts and secondaries, with scopes (`zones:read`, `zones:write`, `blocking:read`, `blocking:write`, `monitoring:read`, `backup:export`, `users:export`), an expiry of at most 365 days, optional zones and networks. Shown once, stored as a SHA-256. A token may do what its scopes allow and its owner may do at the time of the request; never what only an admin may do (except `backup:export`), and it can not manage tokens. `GET/POST/DELETE /api/tokens`, `GET /api/users/:id/tokens`, `DELETE /api/users/:id/tokens/:tokenId`, `POST /api/users/:id/tokens/revoke-all`. Made, revoked and refused tokens are audited; a change made with a token names it. See [API tokens](#api-tokens).
+- A secondary can export with an admin's token with `backup:export` instead of an admin's password; the users only with `users:export`.
+
+#### Changed
+
+- **`POST /api/auth/logout` with `{ "everywhere": true }`** also ends every API token of the user; a plain sign-out ends the sessions only, as before.
+- A password change, a deactivation and an import that overwrites a user end that user's API tokens.
+- The blocking routes check the new actions `blocking.read` and `blocking.edit` (for a person the same as `global.read` and `global.edit`: `allZones` `read` or `edit`).
+
+#### Upgrading
+
+- Nothing to do. Existing sign-ins and scripts with a session token work as before.
 
 ### 2.8.0
 

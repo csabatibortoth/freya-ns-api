@@ -121,6 +121,9 @@ async function updateUser(id, data = {}, actor) {
     user.set(data.zones === undefined ? data : { ...data, zones: await parseGrants(data.zones) });
     if (actor?.id === id && user.role !== before.role) throw new HttpError(403, 'You can not change your own role');
     if (user.role !== before.role || user.active !== before.active) user.tokenVersion += 1; // its sessions end
+    // a deactivated user's API tokens end for good (AES-20); a role change does not end them: a token can never do more
+    // than its owner may do now
+    if (before.active && !user.active) user.apiTokenEpoch = (user.apiTokenEpoch ?? 0) + 1;
 
     // the guard first when the user stops being an admin, last when they become one (AES-21)
     if (!adminGuard.isEffectiveAdmin(user)) await adminGuard.removeAdmin(user._id);
@@ -147,6 +150,7 @@ async function changePassword(id, data = {}, actor) {
 
     user.passwordHash = await authService.hashPassword(data.newPassword);
     user.tokenVersion += 1; // signs the user out everywhere
+    user.apiTokenEpoch = (user.apiTokenEpoch ?? 0) + 1; // and ends their API tokens (AES-20)
     await user.save();
     logService.addSecurityLogInfoEntry('Password changed: ', user.username, ' by ', actor?.username);
 }
@@ -158,6 +162,7 @@ async function deleteUser(id, actor) {
 
     await adminGuard.removeAdmin(user._id);
     await user.deleteOne();
+    await require('../../model/mongoDB/apiTokenModel').deleteMany({ owner: user._id });
     logService.addSecurityLogWarnEntry('User deleted: ', user.username, ' by ', actor?.username);
     // what was deleted, for the audit trail (AES-22): its name only
     return { name: user.username };

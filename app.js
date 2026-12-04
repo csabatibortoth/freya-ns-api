@@ -38,6 +38,7 @@ function createApp() {
         });
     });
     router.use('/users', require('./routes/userRoutes'));
+    router.use('/tokens', require('./routes/tokenRoutes'));
     router.use('/zones', require('./routes/zoneRoutes'));
     router.use('/records', require('./routes/recordRoutes'));
     router.use('/blocking', require('./routes/blockingRoutes'));

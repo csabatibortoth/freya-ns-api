@@ -9,10 +9,10 @@ const blockRuleService = require('../services/blockingService/blockRuleService')
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
 // Every signed-in user may read the blocking; only these roles may change it.
-const canWrite = requireCan('global.edit');
-const canRead = requireCan('global.read');
+const canWrite = requireCan('blocking.edit');
+const canRead = requireCan('blocking.read');
 // The address of a block list can hold a token: only who may change the lists sees it whole (AES-24 review).
-const showUrl = (req) => ({ showUrl: can(req.user, 'global.edit') });
+const showUrl = (req) => ({ showUrl: can(req.user, 'blocking.edit') });
 
 router.get('/settings', canRead, async (req, res) => {
     res.json(await blockingService.getSettings());
