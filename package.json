@@ -1,6 +1,6 @@
 {
   "name": "freya-ns-api",
-  "version": "2.13.0",
+  "version": "2.14.0",
   "description": "",
   "main": "api.js",
   "scripts": {
@@ -29,7 +29,7 @@
     "mongoose": "^9.13.1",
     "morgan": "^1.12.1",
     "mssql": "^12.8.4",
-    "njord-ns-server": "^2.1.0",
+    "njord-ns-server": "^2.6.0",
     "node-cron": "^4.6.0",
     "nodemailer": "^10.6.3",
     "router": "^2.3.0",

@@ -75,14 +75,34 @@ const TTL = { type: 'integer', minimum: 0, maximum: 2147483647 };
 const RECORD_DATA = {
     type: 'object',
     description:
-        'The value of the record. Its fields depend on the type: `{ target }` for A, AAAA, CNAME, NS, PTR and TXT; ' +
-        '`{ exchange, priority? }` for MX; `{ target, port, priority?, weight? }` for SRV. Host names must be fully qualified.',
+        'The value of the record. Its fields depend on the type: `{ target }` for A, AAAA, CNAME, NS, PTR, TXT and DNAME; ' +
+        '`{ exchange, priority? }` for MX; `{ target, port, priority?, weight? }` for SRV; `{ value, flags?, tag? }` for CAA; ' +
+        '`{ certificate, usage?, selector?, matchingType? }` for TLSA; `{ fingerprint, algorithm?, fingerprintType? }` for SSHFP; ' +
+        '`{ replacement?, order?, preference?, flags?, service?, regexp? }` for NAPTR; `{ target?, priority?, params? }` for SVCB and HTTPS; ' +
+        '`{ rdata }` (hex) for any other data type (RFC 3597). Host names must be fully qualified.',
     properties: {
         target: { type: 'string', description: 'An address, a host name or a text, by the type' },
         exchange: { type: 'string', description: 'MX: the host name of the mail server' },
         priority: { type: 'integer', minimum: 0, maximum: 65535, description: 'MX and SRV; 0 when left out' },
         weight: { type: 'integer', minimum: 0, maximum: 65535, description: 'SRV; 10 when left out' },
         port: { type: 'integer', minimum: 1, maximum: 65535, description: 'SRV' },
+        value: { type: 'string', description: 'CAA: the value, e.g. letsencrypt.org' },
+        tag: { type: 'string', description: 'CAA: issue, issuewild or iodef; issue when left out' },
+        flags: { description: 'CAA: an integer, 128 critical (0 when left out); NAPTR: a text (S, A, U, P)' },
+        certificate: { type: 'string', description: 'TLSA: hex' },
+        usage: { type: 'integer', minimum: 0, maximum: 3, description: 'TLSA; 3 when left out' },
+        selector: { type: 'integer', minimum: 0, maximum: 1, description: 'TLSA; 1 when left out' },
+        matchingType: { type: 'integer', minimum: 0, maximum: 2, description: 'TLSA; 1 (SHA-256) when left out' },
+        fingerprint: { type: 'string', description: 'SSHFP: hex' },
+        algorithm: { type: 'integer', description: 'SSHFP: 1 RSA, 2 DSA, 3 ECDSA, 4 Ed25519 (when left out), 6 Ed448' },
+        fingerprintType: { type: 'integer', enum: [1, 2], description: 'SSHFP: 1 SHA-1, 2 SHA-256 (when left out)' },
+        order: { type: 'integer', description: 'NAPTR; 100 when left out' },
+        preference: { type: 'integer', description: 'NAPTR; 10 when left out' },
+        service: { type: 'string', description: 'NAPTR' },
+        regexp: { type: 'string', description: 'NAPTR' },
+        replacement: { type: 'string', description: 'NAPTR: a domain name, "." when left out' },
+        params: { type: 'object', description: 'SVCB, HTTPS: mandatory, alpn, no-default-alpn, port, ipv4hint, ech, ipv6hint, dohpath, key<n> (RFC 9460)' },
+        rdata: { type: 'string', description: 'Another data type: its data as hex' },
     },
     example: { target: '192.0.2.1' },
 };
@@ -92,7 +112,7 @@ const recordInput = (name, required) => ({
     ...(required ? { required: ['name', 'type', 'data'] } : {}),
     properties: {
         name,
-        ...(required ? { type: { type: 'string', enum: Object.keys(RECORD_TYPES), example: 'A' } } : {}),
+        ...(required ? { type: { type: 'string', description: `One of ${Object.keys(RECORD_TYPES).join(', ')}, or another data type as TYPE<number> or by its name (HINFO): its data as hex`, example: 'A' } } : {}),
         data: RECORD_DATA,
         ttl: { ...TTL, nullable: true, description: 'In seconds; `null` for the default' },
         active: { type: 'boolean', default: true },
@@ -308,7 +328,7 @@ const schemas = {
             id: ID,
             zone: { type: 'string', nullable: true, description: 'The id of the zone; `null` for a standalone record' },
             name: { type: 'string', description: 'Fully qualified', example: 'www.example.com' },
-            type: { type: 'string', enum: Object.keys(RECORD_TYPES) },
+            type: { type: 'string', description: `One of ${Object.keys(RECORD_TYPES).join(', ')}, or another data type as TYPE<number> or by its name (HINFO): its data as hex`, example: 'A' },
             ttl: { ...TTL, nullable: true },
             data: RECORD_DATA,
             active: { type: 'boolean' },
@@ -650,7 +670,7 @@ const RANGE = [
 
 const RECORD_FILTERS = [
     ...PAGING,
-    queryParam('type', { type: 'string', enum: Object.keys(RECORD_TYPES) }, 'Only the records of this type'),
+    queryParam('type', { type: 'string', example: 'A' }, 'Only the records of this type'),
     queryParam('name', { type: 'string' }, 'Only the records of this name'),
     ACTIVE,
     search('the name and the target'),
