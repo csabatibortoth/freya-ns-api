@@ -645,6 +645,15 @@ The fields of `data` are the properties of the record classes of njord-ns-server
 | `MX` | `{ exchange, priority? }` - host name of the mail server; `priority` defaults to 0 |
 | `SRV` | `{ target, port, priority?, weight? }` - `priority` defaults to 0, `weight` to 10 |
 | `TXT` | `{ target }` - the text |
+| `CAA` | `{ value, flags?, tag? }` - who may issue certificates, e.g. `letsencrypt.org`; `tag` `issue` (default), `issuewild` or `iodef`; `flags` 0, or 128 for critical |
+| `TLSA` | `{ certificate, usage?, selector?, matchingType? }` - hex; defaults 3 1 1 (the service's own key, SHA-256: 64 digits) |
+| `SSHFP` | `{ fingerprint, algorithm?, fingerprintType? }` - hex; defaults 4 (Ed25519) and 2 (SHA-256: 64 digits) |
+| `NAPTR` | `{ replacement?, order?, preference?, flags?, service?, regexp? }` - defaults 100, 10, "", "", "", `.` |
+| `SVCB`, `HTTPS` | `{ target?, priority?, params? }` - `target` `.` (the owner itself) and `priority` 1 by default, 0 is an alias without `params`; `params` e.g. `{ "alpn": ["h2", "h3"], "port": 8443 }` (RFC 9460 keys) |
+| `DNAME` | `{ target }` - every name under the owner is answered as under the target |
+| any other data type | `{ rdata }` - its data as hex (RFC 3597), the type as `TYPE<number>` or by its name (`HINFO`) |
+
+Hex may be written with spaces or colons; it is stored without them, in lower case.
 
 The SOA record is not in this list: it is the `soa` of the zone.
 
@@ -1233,6 +1242,12 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### Unreleased
+
+#### New
+
+- **More record types** (todo 4.1, with njord-ns-server 2.6.0): `CAA`, `TLSA`, `SSHFP`, `NAPTR`, `SVCB`, `HTTPS`, `DNAME`, and any other data type as hex (RFC 3597: `TYPE65280`, or by its name: `HINFO`), so nothing of an imported zone is lost. Each field is checked, then the record as a whole (the size of a hash for its matching type, the rules of the SVCB parameters), and the reason is given at the field. See [Records](#records).
 
 ### 2.13.0
 
