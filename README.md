@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.13.0. It is the administrative
+Management API for the Freya DNS server, version 2.14.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1243,11 +1243,16 @@ download that fails is written to the error log.
 
 ## Release notes
 
-### Unreleased
+### 2.14.0
 
 #### New
 
 - **More record types** (todo 4.1, with njord-ns-server 2.6.0): `CAA`, `TLSA`, `SSHFP`, `NAPTR`, `SVCB`, `HTTPS`, `DNAME`, and any other data type as hex (RFC 3597: `TYPE65280`, or by its name: `HINFO`), so nothing of an imported zone is lost. Each field is checked, then the record as a whole (the size of a hash for its matching type, the rules of the SVCB parameters), and the reason is given at the field. See [Records](#records).
+
+#### Changed
+
+- Needs njord-ns-server 2.6.0 (`^2.6.0`).
+- SVCB/HTTPS parameters with a name that is no parameter (`constructor`, `__proto__`) are refused by name.
 
 ### 2.13.0
 
