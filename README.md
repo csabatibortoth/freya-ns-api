@@ -563,9 +563,10 @@ Rules worth knowing:
 
 | Method | Path | Who | Purpose |
 | --- | --- | --- | --- |
-| GET | `/zones` | signed in | List zones |
+| GET | `/zones` | signed in | List zones; `checks=true` adds `problems`, the number of problems each zone has (see the next row) |
 | POST | `/zones` | admin | Create a zone: `{ name, soa: { host, ... }, ttl?, active? }` |
 | GET | `/zones/:zoneId` | signed in | Read one zone |
+| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
 | PATCH | `/zones/:zoneId` | admin | Update `soa`, `ttl` or `active`. The fields of `soa` that are left out keep their value |
 | DELETE | `/zones/:zoneId` | admin | Delete a zone **and all of its records** |
 
@@ -740,7 +741,8 @@ The answer comes at once, with the status `pending`; the list is downloaded in
 the background. Read the list again to see how it went. The whole `url` is shown
 only to the roles in `FREYA_DNS_WRITE_ROLES`, because an address can hold a
 download token; other users get its scheme and host (`https://raw.githubusercontent.com/…`),
-and their `q` searches names and descriptions only. The logs show the short form too.
+and their `q` searches names and descriptions only; `sort=url` (or `-url`) sorts their lists by name, since the
+order of the whole addresses would tell how the hidden parts compare. The logs show the short form too.
 
 ```
 {
@@ -1223,6 +1225,21 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.12.0
+
+#### New
+
+- **Zone checks** (AES-32): `GET /zones/:zoneId/checks` finds a zone without an NS record and name servers without an address or that are a CNAME; `GET /zones?checks=true` counts them per zone, with three database queries for the whole page.
+
+#### Fixed
+
+- **Block lists:** a user outside `FREYA_DNS_WRITE_ROLES` who sorts the lists by `url` gets them by name (AES-87): the order of the whole addresses told how their hidden parts (a token in the path) compare. Writers still sort by the whole address.
+- Development dependencies: minimatch 11.0.10 under nodemon (AES-80); `npm audit` reports nothing, also with the development dependencies.
+
+#### Changed
+
+- CI: the MongoDB service image is pinned by digest (AES-77).
 
 ### 2.11.0
 

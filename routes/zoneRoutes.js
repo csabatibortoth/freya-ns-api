@@ -4,13 +4,21 @@ const { requireCan, signedIn } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
 const zoneService = require('../services/dnsService/zoneService');
+const zoneChecks = require('../services/dnsService/zoneChecks');
 
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
 // Every signed-in user may read the zones and records; only these roles may change them.
 
+// checks=true: every zone of the page carries the number of its problems (AES-32)
 router.get('/', signedIn, async (req, res) => {
-    res.json(await zoneService.listZones(req.query, req.user));
+    const result = await zoneService.listZones(req.query, req.user);
+    if (req.query.checks === 'true') {
+        // the whole page at once: three queries, whatever the number of zones and name servers
+        const problems = await zoneChecks.checkZones(result.items.map((zone) => ({ _id: zone.id, name: zone.name, soa: zone.soa })));
+        for (const zone of result.items) zone.problems = problems.get(String(zone.id)).length;
+    }
+    res.json(result);
 });
 
 router.post('/', audited('zone.create', { kind: 'zone' }), requireCan('zone.manage'), async (req, res) => {
@@ -20,6 +28,12 @@ router.post('/', audited('zone.create', { kind: 'zone' }), requireCan('zone.mana
 
 router.get('/:zoneId', requireCan('zone.read'), async (req, res) => {
     res.json(await zoneService.getZone(req.params.zoneId));
+});
+
+// The hygiene of the zone: no NS record, a name server without an address (AES-32)
+router.get('/:zoneId/checks', requireCan('zone.read'), async (req, res) => {
+    const zone = await zoneService.findZone(req.params.zoneId);
+    res.json({ items: await zoneChecks.checkZone(zone) });
 });
 
 router.patch('/:zoneId', audited('zone.update', { kind: 'zone', param: 'zoneId' }), requireCan('zone.edit'), async (req, res) => {

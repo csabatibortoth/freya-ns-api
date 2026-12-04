@@ -75,3 +75,44 @@ test('a reader gets the list without the token in its address, and can not find 
     assert.ok((await get(admin, '/blocking/lists')).text.includes(SECRET));
     assert.ok((await get(admin, `/blocking/lists?q=${SECRET.slice(0, 6)}`)).text.includes('With a token'), 'an admin can search the address');
 });
+
+// AES-87 (Gordon's review): the order a reader sees by "url" must not depend on the hidden part of the addresses.
+// Five lists on one host, whose hidden paths sort in another order than their names; then the paths are shuffled.
+test('a reader sorting by url gets an order that does not depend on the hidden part of the addresses; a writer sorts by the whole address', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const admin = await signIn('ada', 'admin-password');
+    const reader = await signIn('bob', 'reader-password');
+    const send = (method, path, body) => fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${admin}` }, body: JSON.stringify(body) });
+    const names = ['Sort A', 'Sort B', 'Sort C', 'Sort D', 'Sort E'];
+    const hidden = ['m', 'z', 'b', 'x', 'a'];
+    const ids = [];
+    for (const [i, name] of names.entries()) {
+        const res = await send('POST', '/blocking/lists', { name, url: `https://same.example.invalid/${hidden[i]}/${SECRET}`, active: false });
+        assert.equal(res.status, 201);
+        ids.push((await res.json()).id);
+    }
+    // every page of 2, as a reader or a writer sees them
+    const order = async (token, sort) => {
+        const seen = [];
+        for (let page = 1; page <= 10; page++) {
+            const res = await get(token, `/blocking/lists?q=Sort&sort=${sort}&limit=2&page=${page}`);
+            assert.equal(res.status, 200, res.text);
+            const { items } = JSON.parse(res.text);
+            if (!items.length) break;
+            seen.push(...items.map((item) => item.name));
+        }
+        return seen;
+    };
+    const byPath = (paths, descending) => names.map((name, i) => [name, paths[i]]).sort((a, b) => (a[1] < b[1] ? -1 : 1) * (descending ? -1 : 1)).map(([name]) => name);
+
+    assert.deepEqual(await order(reader, 'url'), names, 'a reader: by name');
+    assert.deepEqual(await order(reader, '-url'), [...names].reverse(), 'a reader: by name, descending');
+    assert.deepEqual(await order(admin, 'url'), byPath(hidden, false), 'a writer: by the whole address');
+    assert.deepEqual(await order(admin, '-url'), byPath(hidden, true));
+
+    const shuffled = ['c', 'd', 'y', 'e', 'k']; // none of the first ones: the addresses are unique
+    for (const [i, id] of ids.entries()) assert.equal((await send('PATCH', `/blocking/lists/${id}`, { url: `https://same.example.invalid/${shuffled[i]}/${SECRET}` })).status, 200);
+    assert.deepEqual(await order(reader, 'url'), names, 'the same order for a reader after the hidden parts changed');
+    assert.deepEqual(await order(reader, '-url'), [...names].reverse());
+    assert.deepEqual(await order(admin, 'url'), byPath(shuffled, false), 'the writer sees the new order');
+});

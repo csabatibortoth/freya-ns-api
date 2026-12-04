@@ -1,6 +1,6 @@
 {
   "name": "freya-ns-api",
-  "version": "2.11.0",
+  "version": "2.12.0",
   "description": "",
   "main": "api.js",
   "scripts": {
@@ -42,5 +42,10 @@
   },
   "engines": {
     "node": ">=22"
+  },
+  "overrides": {
+    "nodemon": {
+      "minimatch": "^11.0.10"
+    }
   }
 }

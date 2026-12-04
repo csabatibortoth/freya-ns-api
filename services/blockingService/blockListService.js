@@ -174,8 +174,16 @@ function scheduledRefresh() {
 }
 
 // query: { page, limit, q, active, status, sort } - sort is a field name, prefixed with "-" for descending.
-// showUrl: false for a user who may not change the lists: the addresses are shortened, and q does not search them
-// (a search in the address would let a reader guess a token in it one character at a time).
+// showUrl: false for a user who may not change the lists: the addresses are shortened, q does not search them (a
+// search in the address would let a reader guess a token in it one character at a time), and sort=url sorts by name.
+// A reader does not sort by the address (AES-87): the order of the whole addresses would tell how their hidden parts
+// compare. sort=url and sort=-url sort by the name instead (the page of a reader keeps working).
+function readerSort(query, showUrl) {
+    if (showUrl || typeof query.sort !== 'string') return query;
+    const sort = query.sort.replace(/^(-?)url$/, '$1name');
+    return sort === query.sort ? query : { ...query, sort };
+}
+
 async function listLists(query = {}, { showUrl = true } = {}) {
     const filter = {};
     if (query.active !== undefined) filter.active = parseBoolean(query.active, 'active');
@@ -189,7 +197,7 @@ async function listLists(query = {}, { showUrl = true } = {}) {
     }
 
     const toPublic = (list) => forReader(present(BlockList.toPublic(list)), showUrl);
-    return findPage(BlockList, filter, parsePaging(query), parseSort(query, SORTABLE, 'name'), toPublic);
+    return findPage(BlockList, filter, parsePaging(query), parseSort(readerSort(query, showUrl), SORTABLE, 'name'), toPublic);
 }
 
 async function getList(id, { showUrl = true } = {}) {
