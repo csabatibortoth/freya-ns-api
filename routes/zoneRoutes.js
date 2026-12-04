@@ -14,7 +14,9 @@ const router = express.Router();
 router.get('/', signedIn, async (req, res) => {
     const result = await zoneService.listZones(req.query, req.user);
     if (req.query.checks === 'true') {
-        for (const zone of result.items) zone.problems = (await zoneChecks.checkZone({ _id: zone.id, name: zone.name, soa: zone.soa })).length;
+        // the whole page at once: three queries, whatever the number of zones and name servers
+        const problems = await zoneChecks.checkZones(result.items.map((zone) => ({ _id: zone.id, name: zone.name, soa: zone.soa })));
+        for (const zone of result.items) zone.problems = problems.get(String(zone.id)).length;
     }
     res.json(result);
 });

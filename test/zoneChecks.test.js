@@ -104,3 +104,62 @@ withDb('the list carries the number of problems with checks=true; a user without
     const id = list.body.items.find((item) => item.name === 'a.example').id;
     assert.ok([403, 404].includes((await call(reader, 'GET', `/zones/${id}/checks`)).status));
 });
+
+// AES-32 review: the records of the zone that serves the host count, nothing else; the most specific active zone
+withDb('only the records of the zone that serves the name server count: not a standalone one, not one of a parent', async () => {
+    const Record = require('../model/mongoDB/recordModel');
+    const Zone = require('../model/mongoDB/zoneModel');
+    // a record of its own (no zone) for a host inside a zone does not give it an address
+    const d = await zone('d.example', 'ns1.d.example');
+    await record(d, 'd.example', 'NS', { target: 'ns1.d.example' });
+    await Record.create({ zone: null, name: 'ns1.d.example', type: 'A', data: { target: '192.0.2.4' } });
+    assert.deepEqual(await codes(d), ['soa-host-no-address ns1.d.example']);
+
+    // nested zones q.example and p.q.example (the reverse of a lexical sort): the host is served by p.q.example, so an
+    // address in q.example does not count
+    const q = await zone('q.example', 'ns.p.q.example');
+    await record(q, 'q.example', 'NS', { target: 'ns.p.q.example' });
+    const pq = await zone('p.q.example', 'ns.p.q.example');
+    await Record.create({ zone: q, name: 'ns.p.q.example', type: 'A', data: { target: '192.0.2.5' } });
+    assert.deepEqual(await codes(q), ['soa-host-no-address ns.p.q.example']);
+    await record(pq, 'ns.p.q.example', 'A', { target: '192.0.2.6' });
+    assert.deepEqual(await codes(q), []);
+
+    // with p.q.example inactive, q.example serves the host, and its record counts
+    await Record.deleteMany({ zone: pq });
+    await Zone.updateOne({ _id: pq }, { active: false });
+    assert.deepEqual(await codes(q), [], 'the address in q.example');
+});
+
+withDb('a page of 100 zones with several name servers each: right counts, three queries', async () => {
+    const Record = require('../model/mongoDB/recordModel');
+    const Zone = require('../model/mongoDB/zoneModel');
+    const { soa: template } = await Zone.findOne({ name: 'a.example' }).lean();
+    const zones = await Zone.insertMany(Array.from({ length: 100 }, (_, i) => ({ name: `bulk${String(i).padStart(3, '0')}.test`, soa: { ...template, host: `ns1.bulk${String(i).padStart(3, '0')}.test` } })));
+    const records = [];
+    zones.forEach((z, i) => {
+        if (i % 4 === 0) return; // no NS, and ns1 without an address: 2 problems
+        records.push({ zone: z._id, name: z.name, type: 'NS', data: { target: `ns1.${z.name}` } });
+        records.push({ zone: z._id, name: z.name, type: 'NS', data: { target: `ns2.${z.name}` } });
+        records.push({ zone: z._id, name: z.name, type: 'NS', data: { target: 'ns.outside.example' } });
+        records.push({ zone: z._id, name: `ns1.${z.name}`, type: 'A', data: { target: '192.0.2.1' } });
+        if (i % 4 === 1) records.push({ zone: z._id, name: `ns2.${z.name}`, type: 'AAAA', data: { target: '2001:db8::2' } }); // else ns2 lacks an address: 1
+    });
+    await Record.insertMany(records);
+    let queries = 0;
+    mongoose.set('debug', (collection) => { if (collection === 'records' || collection === 'zones') queries++; });
+    let list;
+    try {
+        list = await call(admin, 'GET', '/zones?checks=true&q=bulk&limit=100');
+    } finally {
+        mongoose.set('debug', false);
+    }
+    assert.equal(list.status, 200);
+    assert.equal(list.body.items.length, 100);
+    for (const item of list.body.items) {
+        const i = Number(item.name.slice(4, 7));
+        assert.equal(item.problems, i % 4 === 0 ? 2 : i % 4 === 1 ? 0 : 1, item.name);
+    }
+    // the list itself (find + count) and the three of the checks
+    assert.ok(queries > 0 && queries <= 6, `${queries} queries`);
+});
