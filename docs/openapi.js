@@ -908,6 +908,7 @@ const paths = {
                 search('the name'),
                 ACTIVE,
                 sortParam(['name', 'active', 'ttl', 'createdAt', 'updatedAt'], 'name'),
+                queryParam('checks', { type: 'boolean' }, 'true: every zone carries `problems`, the number of problems its checks find'),
             ],
             responses: responses({ 200: ok('A page of zones', page(ref('Zone'))) }, 400),
         },
@@ -938,6 +939,35 @@ const paths = {
             summary: 'Delete a zone and all of its records',
             description: WRITERS,
             responses: responses({ 204: { description: 'Deleted' } }, 403, 404),
+        },
+    },
+    '/zones/{zoneId}/checks': {
+        parameters: [ZONE_ID],
+        get: {
+            tags: ['Zones'],
+            summary: 'The hygiene checks of a zone',
+            description:
+                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up.',
+            responses: responses({
+                200: ok('The problems', {
+                    type: 'object',
+                    properties: {
+                        items: {
+                            type: 'array',
+                            items: {
+                                type: 'object',
+                                properties: {
+                                    code: { type: 'string' },
+                                    severity: { type: 'string', enum: ['error', 'warning'] },
+                                    name: { type: 'string' },
+                                    message: { type: 'string' },
+                                    repair: { type: 'object', nullable: true, description: '{ record: { name, type, data } } to add as it is, or { form: { name, type } } when an address is needed' },
+                                },
+                            },
+                        },
+                    },
+                }),
+            }, 404),
         },
     },
     ...recordPaths('/zones/{zoneId}/records', 'Zone records', [ZONE_ID], 'Zone', 'the records of a zone'),

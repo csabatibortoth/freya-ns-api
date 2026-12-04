@@ -563,9 +563,10 @@ Rules worth knowing:
 
 | Method | Path | Who | Purpose |
 | --- | --- | --- | --- |
-| GET | `/zones` | signed in | List zones |
+| GET | `/zones` | signed in | List zones; `checks=true` adds `problems`, the number of problems each zone has (see the next row) |
 | POST | `/zones` | admin | Create a zone: `{ name, soa: { host, ... }, ttl?, active? }` |
 | GET | `/zones/:zoneId` | signed in | Read one zone |
+| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record. Names outside the zones of this server are not looked up |
 | PATCH | `/zones/:zoneId` | admin | Update `soa`, `ttl` or `active`. The fields of `soa` that are left out keep their value |
 | DELETE | `/zones/:zoneId` | admin | Delete a zone **and all of its records** |
 
@@ -1225,7 +1226,11 @@ download that fails is written to the error log.
 
 ## Release notes
 
-### 2.11.1
+### 2.12.0
+
+#### New
+
+- **Zone checks** (AES-32): `GET /zones/:zoneId/checks` finds a zone without an NS record and name servers without an address or that are a CNAME; `GET /zones?checks=true` counts them per zone.
 
 #### Fixed
 
