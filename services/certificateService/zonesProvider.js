@@ -45,7 +45,15 @@ async function zoneFor(name, { Zone } = models()) {
                 'Create the zone, or let the name be delegated to one (CNAME delegation).'
         );
     }
-    return zones.reduce((best, zone) => (zone.name.length > best.name.length ? zone : best));
+    const zone = zones.reduce((best, z) => (z.name.length > best.name.length ? z : best));
+    // a copy of the zone of another name server: the record would be here only, the other name servers would not have it
+    if (zone.secondary) {
+        throw new Error(
+            `${name} is in ${zone.name}, a copy of the zone of the name server ${zone.secondary.primary}: ` +
+                'the record has to be written there (the hook or RFC 2136 provider), not here'
+        );
+    }
+    return zone;
 }
 
 // The name server reads a zone again when its stamp (serial + modification time) differs: only the time is changed.

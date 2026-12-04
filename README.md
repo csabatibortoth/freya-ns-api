@@ -605,6 +605,14 @@ A zone looks like this:
 The `soa` object has the properties of the `SOARecord` of njord-ns-server:
 `new named.SOARecord(zone.soa.host, zone.soa)`.
 
+A zone with `secondary` set is a **copy of the zone of another name server**
+(Odin as a DNS secondary): `{ primary, transferredAt, checkedAt, error }` says
+where it comes from and how its last transfer went. It is changed only by zone
+transfers from that primary: changing it, deleting it, or adding, changing or
+deleting its records answers `409` ("change it there"), no challenge record of
+Let's Encrypt is written into it, and an import leaves it as it is (the report
+lists it in `secondaryZones`). For a zone of this server `secondary` is `null`.
+
 `GET /zones` accepts `page`, `limit`, `q` (text search in the name), `active`
 and `sort` (`name`, `active`, `ttl`, `createdAt`, `updatedAt`), with the same
 meaning as for `GET /users`.
@@ -1225,6 +1233,12 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### Unreleased
+
+#### New
+
+- **Copies of the zones of another name server** (AES-28, for Odin as a DNS secondary): a zone can carry `secondary: { primary, transferredAt, checkedAt, error }`. Such a zone and its records are read-only through the API (409), the `zones` provider of Let's Encrypt writes no challenge into it, and an import leaves it (`report.secondaryZones`). See [Zones](#zones).
 
 ### 2.12.0
 
