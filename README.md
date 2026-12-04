@@ -740,7 +740,8 @@ The answer comes at once, with the status `pending`; the list is downloaded in
 the background. Read the list again to see how it went. The whole `url` is shown
 only to the roles in `FREYA_DNS_WRITE_ROLES`, because an address can hold a
 download token; other users get its scheme and host (`https://raw.githubusercontent.com/…`),
-and their `q` searches names and descriptions only. The logs show the short form too.
+and their `q` searches names and descriptions only; `sort=url` (or `-url`) sorts their lists by name, since the
+order of the whole addresses would tell how the hidden parts compare. The logs show the short form too.
 
 ```
 {
@@ -1223,6 +1224,12 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.11.1
+
+#### Fixed
+
+- **Block lists:** a user outside `FREYA_DNS_WRITE_ROLES` who sorts the lists by `url` gets them by name (AES-87): the order of the whole addresses told how their hidden parts (a token in the path) compare. Writers still sort by the whole address.
 
 ### 2.11.0
 
