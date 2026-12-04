@@ -84,6 +84,12 @@ withDb('what is wrong is refused, with the field and the reason', async () => {
     await refused(create('x', 'TYPE1', { rdata: '7f000001' }), 'type', /TYPE1 is A: use the type A/);
     await refused(create('x', 'TYPE252', { rdata: '' }), 'type', /TYPE<number>/);
     await refused(create('x', 'CAA', { value: 'x', color: 1 }), 'data.color', /not known/);
+    // review AES-33 #1: an inherited name is not a parameter; nothing is stored
+    for (const name of ['constructor', 'toString', '__proto__']) {
+        const body = JSON.parse(`{"name": "inherit", "type": "SVCB", "data": {"params": {"${name}": ""}}}`);
+        await assert.rejects(recordService.createRecord(zone.id, body), (err) => err.status === 400 && /unknown parameter|params/.test(JSON.stringify(err.details)), name);
+    }
+    assert.equal(await Record.countDocuments({ name: 'inherit.types.test' }), 0);
     // a DNAME and a CNAME are not at one name
     await create('both', 'DNAME', { target: 'example.net' });
     await assert.rejects(create('both', 'CNAME', { target: 'example.net' }), (err) => err.status === 409);

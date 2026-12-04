@@ -25,9 +25,12 @@ const NAME_OR_ROOT = { clean: (value) => (typeof value === 'string' && value.tri
 // the parameters of SVCB/HTTPS in the order of their keys (RFC 9460), the keys of mandatory too: the same record
 // written in another order is the same record (the unique index compares the data)
 const SVC_ORDER = require('njord-ns-server/lib/rdata').SVC_KEYS;
-const svcRank = (name) => SVC_ORDER[name] ?? (/^key\d+$/.test(name) ? Number(name.slice(3)) : 1e6);
+const svcRank = (name) => (Object.hasOwn(SVC_ORDER, name) ? SVC_ORDER[name] : /^key\d+$/.test(name) ? Number(name.slice(3)) : 1e6);
 function cleanParams(value) {
     if (!isObject(value)) return value;
+    // a name that is no parameter (also "__proto__", which an assignment would swallow) is left for the check to
+    // refuse by its name (review AES-33)
+    if (Object.keys(value).some((name) => svcRank(name) === 1e6)) return value;
     const out = {};
     for (const name of Object.keys(value).sort((a, b) => svcRank(a) - svcRank(b))) {
         out[name] = name === 'mandatory' && Array.isArray(value[name]) ? [...value[name]].sort((a, b) => svcRank(a) - svcRank(b)) : value[name];
@@ -102,7 +105,7 @@ const protocolTypes = require('njord-ns-server/lib/protocol').queryTypes;
 
 // The canonical name of a generic type (HINFO for TYPE13 and hinfo; TYPE65280 for a type without a name), or null
 function genericType(value) {
-    const code = /^TYPE\d+$/.test(value) ? Number(value.slice(4)) : protocolTypes[value];
+    const code = /^TYPE\d+$/.test(value) ? Number(value.slice(4)) : Object.hasOwn(protocolTypes, value) ? protocolTypes[value] : undefined;
     if (!named.GenericRecord.allowed(code)) return null;
     return typeof protocolTypes[code] === 'string' ? protocolTypes[code] : `TYPE${code}`;
 }
