@@ -20,6 +20,22 @@ const zoneSchema = new mongoose.Schema(
             expire: { type: Number, required: true },
             ttl: { type: Number, required: true },
         },
+        // A copy of a zone of another name server (Odin as a DNS secondary, AES-28): kept up to date by zone transfers
+        // from that primary, and read-only here. null: a zone of this server.
+        secondary: {
+            type: new mongoose.Schema(
+                {
+                    // The address of the primary, as set in the settings (192.0.2.53, 192.0.2.53:5353, [2001:db8::53]:53)
+                    primary: { type: String, required: true },
+                    // The last transfer that brought a change, the last check of the primary, and its error, if it failed
+                    transferredAt: { type: Date, default: null },
+                    checkedAt: { type: Date, default: null },
+                    error: { type: String, default: null },
+                },
+                { _id: false }
+            ),
+            default: null,
+        },
     },
     { timestamps: true }
 );

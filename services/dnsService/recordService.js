@@ -81,6 +81,7 @@ async function getRecord(zoneId, recordId) {
 async function createRecord(zoneId, data, actor) {
     dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active']);
     const zone = await loadZone(zoneId);
+    zoneService.assertWritable(zone);
 
     const type = dnsData.parseType(data.type);
     const record = new Record({
@@ -109,6 +110,7 @@ async function updateRecord(zoneId, recordId, data, actor) {
 
     const record = await findRecord(zoneId, recordId);
     const zone = await loadZone(zoneId);
+    zoneService.assertWritable(zone);
 
     if (data.name !== undefined) record.name = parseName(data.name, zone);
     if (data.ttl !== undefined) record.ttl = dnsData.parseTtl(data.ttl);
@@ -127,6 +129,7 @@ async function updateRecord(zoneId, recordId, data, actor) {
 
 async function deleteRecord(zoneId, recordId, actor) {
     const record = await findRecord(zoneId, recordId);
+    zoneService.assertWritable(await loadZone(zoneId));
     await record.deleteOne();
     if (record.zone) await zoneService.bumpSerial(record.zone);
     logService.addInfoLogBasicInfoEntry('DNS record deleted: ', describe(record), ' by ', actor?.username);

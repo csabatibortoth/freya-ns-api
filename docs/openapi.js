@@ -270,6 +270,17 @@ const schemas = {
             ttl: { ...TTL, description: 'TTL of the records of the zone that do not set their own' },
             active: { type: 'boolean' },
             soa: { type: 'object', properties: SOA_PROPERTIES },
+            secondary: {
+                type: 'object',
+                nullable: true,
+                description: 'Set on a copy of the zone of another name server (Odin as a DNS secondary): changed only by zone transfers, read-only here (409). null for a zone of this server',
+                properties: {
+                    primary: { type: 'string', example: '192.0.2.53' },
+                    transferredAt: { type: 'string', format: 'date-time', nullable: true },
+                    checkedAt: { type: 'string', format: 'date-time', nullable: true },
+                    error: { type: 'string', nullable: true },
+                },
+            },
             ...TIMESTAMPS,
         },
     },
@@ -595,6 +606,7 @@ const schemas = {
             blockLists: ref('ImportCounts'),
             blockRules: ref('ImportCounts'),
             users: ref('ImportCounts'),
+            secondaryZones: { type: 'array', items: { type: 'string' }, description: 'Copies of the zones of another name server that the import left as they are (only when there are any)' },
             errors: {
                 type: 'array',
                 description: 'Why items failed; at most 100 are listed',
@@ -681,8 +693,8 @@ function recordPaths(base, tag, parameters, schemaPrefix, what) {
             delete: {
                 tags: [tag],
                 summary: `Delete one of ${what}`,
-                description: WRITERS,
-                responses: responses({ 204: { description: 'Deleted' } }, 403, 404),
+                description: `${WRITERS} A record of a copy of the zone of another name server answers 409.`,
+                responses: responses({ 204: { description: 'Deleted' } }, 403, 404, 409),
             },
         },
     };
@@ -930,15 +942,15 @@ const paths = {
         patch: {
             tags: ['Zones'],
             summary: 'Update a zone',
-            description: `${WRITERS} A zone cannot be renamed.`,
+            description: `${WRITERS} A zone cannot be renamed. A copy of the zone of another name server answers 409.`,
             requestBody: body(ref('ZoneUpdate')),
-            responses: responses({ 200: ok('The updated zone', ref('Zone')) }, 400, 403, 404),
+            responses: responses({ 200: ok('The updated zone', ref('Zone')) }, 400, 403, 404, 409),
         },
         delete: {
             tags: ['Zones'],
             summary: 'Delete a zone and all of its records',
-            description: WRITERS,
-            responses: responses({ 204: { description: 'Deleted' } }, 403, 404),
+            description: `${WRITERS} A copy of the zone of another name server answers 409: it is removed from the secondary zones of the server that copies it.`,
+            responses: responses({ 204: { description: 'Deleted' } }, 403, 404, 409),
         },
     },
     '/zones/{zoneId}/checks': {

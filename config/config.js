@@ -82,7 +82,8 @@ module.exports = Object.freeze({
     acmeDnsWait: number(env.FREYA_ACME_DNS_WAIT, 120),
     // letsencrypt: where the account key, the private key and the certificate are kept.
     acmeFolder: env.FREYA_ACME_FOLDER || 'sslcert/letsencrypt',
-    version: '2.10.0',
+    // from package.json, so it never falls behind the release (it said 2.10.0 through 2.11.0 and 2.12.0)
+    version: require('../package.json').version,
     type: env.FREYA_TYPE || 'DEV',
 
     modelServerType: 'MNG',

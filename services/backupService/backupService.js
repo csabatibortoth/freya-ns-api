@@ -164,6 +164,12 @@ class Import {
 
         let zone = await Zone.findOne({ name });
         let outcome = 'skipped';
+        // a copy of the zone of another name server (AES-28) comes by zone transfer from there: the import leaves it,
+        // with its records, and says so
+        if (zone?.secondary) {
+            (this.report.secondaryZones ??= []).push(name);
+            return 'skipped';
+        }
         if (!zone) {
             zone = await zoneService.findZone((await zoneService.createZone({ name, ...fields }, this.actor)).id);
             outcome = 'created';

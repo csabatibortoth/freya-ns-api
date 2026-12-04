@@ -23,6 +23,13 @@ async function findZone(id) {
 }
 
 // Raises the serial of the zone, which is how secondaries learn that it changed. Returns the zone.
+// A copy of the zone of another name server (a DNS secondary zone) is changed only by its zone transfers (AES-28)
+function assertWritable(zone) {
+    if (zone?.secondary) {
+        throw new HttpError(409, `${zone.name} is a copy of the zone of the name server ${zone.secondary.primary}: change it there`);
+    }
+}
+
 async function bumpSerial(zoneId) {
     const next = { $max: [{ $add: ['$soa.serial', 1] }, dateSerial()] };
     const zone = await Zone.findOneAndUpdate(
@@ -79,6 +86,7 @@ async function updateZone(id, data, actor) {
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
     const zone = await findZone(id);
+    assertWritable(zone);
     if (data.soa !== undefined) {
         if (!dnsData.isObject(data.soa)) throw dnsData.invalid({ soa: 'soa must be an object' });
         zone.soa = dnsData.parseSoa({ ...zone.toObject().soa, ...data.soa });
@@ -95,6 +103,9 @@ async function updateZone(id, data, actor) {
 // Deletes the zone together with all of its records.
 async function deleteZone(id, actor) {
     const zone = await findZone(id);
+    if (zone.secondary) {
+        throw new HttpError(409, `${zone.name} is a copy of the zone of the name server ${zone.secondary.primary}: remove it from the secondary zones in the settings`);
+    }
     const { deletedCount } = await Record.deleteMany({ zone: zone._id });
     await zone.deleteOne();
     logService.addInfoLogBasicInfoEntry(
@@ -106,6 +117,7 @@ async function deleteZone(id, actor) {
 
 module.exports = {
     findZone,
+    assertWritable,
     bumpSerial,
     listZones,
     getZone,
