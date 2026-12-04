@@ -1230,6 +1230,7 @@ download that fails is written to the error log.
 #### Fixed
 
 - **Block lists:** a user outside `FREYA_DNS_WRITE_ROLES` who sorts the lists by `url` gets them by name (AES-87): the order of the whole addresses told how their hidden parts (a token in the path) compare. Writers still sort by the whole address.
+- Development dependencies: minimatch 11.0.10 under nodemon (AES-80); `npm audit` reports nothing, also with the development dependencies.
 
 ### 2.11.0
 
