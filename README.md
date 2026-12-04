@@ -1237,6 +1237,10 @@ download that fails is written to the error log.
 - **Block lists:** a user outside `FREYA_DNS_WRITE_ROLES` who sorts the lists by `url` gets them by name (AES-87): the order of the whole addresses told how their hidden parts (a token in the path) compare. Writers still sort by the whole address.
 - Development dependencies: minimatch 11.0.10 under nodemon (AES-80); `npm audit` reports nothing, also with the development dependencies.
 
+#### Changed
+
+- CI: the MongoDB service image is pinned by digest (AES-77).
+
 ### 2.11.0
 
 #### New
