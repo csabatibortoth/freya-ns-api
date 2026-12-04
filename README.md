@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.11.0. It is the administrative
+Management API for the Freya DNS server, version 2.13.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1234,11 +1234,16 @@ download that fails is written to the error log.
 
 ## Release notes
 
-### Unreleased
+### 2.13.0
 
 #### New
 
 - **Copies of the zones of another name server** (AES-28, for Odin as a DNS secondary): a zone can carry `secondary: { primary, transferredAt, checkedAt, error }`. Such a zone and its records are read-only through the API (409), the `zones` provider of Let's Encrypt writes no challenge into it, and an import leaves it (`report.secondaryZones`). See [Zones](#zones).
+
+#### Fixed
+
+- The version this API gives (the backup export, the log at start, the API docs) is read from `package.json`: it said 2.10.0 since 2.10.0. The README names the version again.
+- API docs: `Zone.secondary`, the 409 of a copy's zone and records, `secondaryZones` of the import report.
 
 ### 2.12.0
 
