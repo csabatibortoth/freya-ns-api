@@ -185,7 +185,7 @@ test('every route has a rule of who may use it (default deny: a new route withou
     // without a rule, with the reason: signing in and out are for everybody (the others of /auth check the token
     // themselves); the name server's reports carry their own key. A router-wide check counts for the routes of its
     // own router only.
-    const OPEN = /^(\[router\])+\/(login|logout|refresh|me|password-reset\/.*|queries)$/;
+    const OPEN = /^(\[router\])+\/(login|login\/2fa|logout|refresh|me|password-reset\/.*|queries)$/;
     const routes = routesOf(createApp());
     assert.ok(routes.length >= 55, `found ${routes.length} routes`);
     const missing = routes.filter((route) => !route.checked && !OPEN.test(route.path)).map((route) => `${route.method} ${route.path}`);

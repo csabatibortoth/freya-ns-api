@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.10.0. It is the administrative
+Management API for the Freya DNS server, version 2.11.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -113,6 +113,8 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_LOGGING_ENABLED` / `FREYA_LOG_FOLDER` | `true` / `services/logService/logs` | File logging |
 | `FREYA_AUTH_ENABLED` | `true` | Set to `false` to skip token checks. For local development only: every request is then treated as an admin |
 | `FREYA_PUBLIC_ORIGIN` | (empty) | The address of this server as a browser opens it, e.g. `https://dns.home.lan`: a change made with the session cookie must come from exactly this origin. Empty: the origin of the request |
+| `FREYA_TOTP_KEY` | (empty) | The key that encrypts the secrets of [two-factor sign-in](#two-factor-sign-in): 32 bytes in base64 (`openssl rand -base64 32`). Only from the environment; back it up with the database. Empty: two-factor sign-in is not offered |
+| `FREYA_TOTP_REQUIRED_FOR_ADMINS` | `false` | Admins must use two-factor sign-in: an admin without it gets a session that can only set it up. Needs `FREYA_TOTP_KEY` (the server does not start without it) |
 | `FREYA_SESSION_COOKIE` | `freya_session` | The name of the browser's session cookie (`__Host-` is put before it on HTTPS) |
 | `FREYA_TRUSTED_PROXIES` | (empty) | Proxies in front of the API whose `X-Forwarded-For` is believed, comma separated addresses or networks (e.g. `127.0.0.1, 10.0.0.0/8`). Empty: the address of the connection is the client. It decides which address the limits of failed sign-ins count |
 | `FREYA_DNS_WRITE_ROLES` | `admin` | Roles that may change zones, records and the blocking, comma separated, e.g. `admin,user`. Every signed-in user may read them |
@@ -428,8 +430,47 @@ are open without signing in; set `FREYA_DOCS_ENABLED=false` to switch them off.
 | --- | --- | --- | --- |
 | GET | `/` | signed in | Welcome message and version |
 | POST | `/auth/login` | anyone | `{ username, password }` returns a token. The username may also be the e-mail address. With `session: "cookie"` (and the header `X-CSRF-Protection: 1`) the token is set as an HttpOnly cookie instead |
+| POST | `/auth/login/2fa` | anyone | The second step when the account has [two-factor sign-in](#two-factor-sign-in): `{ challenge, code }` or `{ challenge, recoveryCode }` |
 | GET | `/auth/me` | signed in | The current user (with an API token also `token`: its id, name, scopes, zones) |
 | POST | `/auth/logout` | signed in (not an API token) | Ends every session of the current user; with `{ "everywhere": true }` also every API token |
+
+### Two-factor sign-in
+
+A user can add a second factor to the password: the six-digit codes of an authenticator app (TOTP, RFC 6238), and
+10 recovery codes for when the phone is lost. It needs `FREYA_TOTP_KEY`, which encrypts the secrets in the database
+(AES-256-GCM, bound to the user), so a copy of the database alone holds no usable secret; the recovery codes are
+kept as hashes.
+
+Each recovery code works once. A code is spent when it is checked, before the sign-in is finished: if two sign-ins
+of one challenge are sent at the same moment with two different recovery codes, only one gets a session, but both
+codes may be spent. Type one code at a time; when few are left, switch two-factor sign-in off and on again for 10 new
+ones (or ask an admin to reset it).
+
+| Method | Path | Who | Purpose |
+| --- | --- | --- | --- |
+| GET | `/auth/2fa` | signed in (not an API token) | `{ available, required, enabled, enabledAt, recoveryCodesLeft, serverTime }` |
+| POST | `/auth/2fa/enrol` | signed in (not an API token) | `{ password }`: the `otpauth://` address and the setup key; pending for 15 minutes |
+| POST | `/auth/2fa/enrol/confirm` | signed in (not an API token) | `{ code }`: on; the 10 recovery codes, once |
+| POST | `/auth/2fa/disable` | signed in (not an API token) | `{ password, code }` or `{ password, recoveryCode }`: off |
+| POST | `/users/:id/2fa/reset` | admin, not of the own account | Off for a user who lost the phone and the codes; `apiTokens` counts their active API tokens, which stay valid |
+
+Signing in is then two steps: `POST /auth/login` answers `{ twoFactor: true, challenge }` instead of a token, and
+`POST /auth/login/2fa` with the challenge and a code gives the session. A challenge lasts 5 minutes, ends after 5
+wrong codes and works once; a code works once; wrong codes count with the failed sign-ins. Switching it on or off,
+and the reset, end every session of the user (the current one is issued again); API tokens stay.
+
+- **Never the password alone.** An account with two-factor sign-in is not signed in with its password when its code
+  can not be checked: without `FREYA_TOTP_KEY`, or with another key than the one its secret was made with. Then only
+  a recovery code signs it in, or an admin resets it. The server notes a changed key in its log at start.
+- **Each server on its own.** The data of two-factor sign-in is never exported or synchronized: on a secondary,
+  set it up there, with its own key.
+- **The last admin lost everything:** on the server, with the server's environment, `node scripts/reset-2fa.js <user name>`
+  (audited as `system:cli`).
+- **A new key:** stop the server, then `FREYA_TOTP_KEY_OLD=... FREYA_TOTP_KEY_NEW=... node scripts/rotate-totp-key.js`
+  (the keys from the environment, not the command line), then start it with the new key. A run that was cut short is
+  simply run again.
+- `FREYA_TOTP_REQUIRED_FOR_ADMINS=true`: an admin without two-factor sign-in signs in to a session of 15 minutes that
+  may only read `/auth/me`, set it up and sign out.
 
 ### API tokens
 
@@ -1182,6 +1223,18 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.11.0
+
+#### New
+
+- **Two-factor sign-in** (AES-19): TOTP codes of an authenticator app and 10 recovery codes, per user, with `FREYA_TOTP_KEY`. Sign-in in two steps (`POST /auth/login/2fa`), setup and switching off under `/auth/2fa`, the reset by an admin (`POST /users/:id/2fa/reset`) and on the server (`scripts/reset-2fa.js`), key rotation (`scripts/rotate-totp-key.js`). An enrolled account is never signed in with the password alone. Optional: `FREYA_TOTP_REQUIRED_FOR_ADMINS`. See [Two-factor sign-in](#two-factor-sign-in).
+- Audit actions `auth.login.password`, `auth.login.2fa`, `user.2fa.enrol`, `user.2fa.enable`, `user.2fa.disable`, `user.2fa.reset`; a sign-in records how (`totp`, `recoveryCode`).
+
+#### Upgrading
+
+- Nothing changes until `FREYA_TOTP_KEY` is set. Back the key up with the database: without it, the enrolled users can sign in only with a recovery code.
+- A client that signs in must handle the answer `{ twoFactor: true, challenge }` of `POST /auth/login` for users who switch it on.
 
 ### 2.10.0
 

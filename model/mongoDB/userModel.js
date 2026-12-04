@@ -42,6 +42,24 @@ const userSchema = new mongoose.Schema(
         // Bumped when every API token of the user must stop working (AES-20); a change of the role or of two-factor does not.
         apiTokenEpoch: { type: Number, default: 0 },
         lastLoginAt: { type: Date, default: null },
+        // Two-factor sign-in (AES-19): TOTP. The secret is encrypted with FREYA_TOTP_KEY (AES-256-GCM, bound to the user
+        // id), the recovery codes are SHA-256 hashes. Never exported, never sent: a server's own enrolment.
+        twoFactor: { type: Boolean, default: false },
+        totp: {
+            type: {
+                _id: false,
+                secretEnc: { type: String, default: null },
+                keyId: { type: String, default: null },
+                lastStep: { type: Number, default: -1 },
+                enabledAt: { type: Date, default: null },
+                pendingEnc: { type: String, default: null },
+                pendingKeyId: { type: String, default: null },
+                pendingAt: { type: Date, default: null },
+            },
+            default: undefined,
+            select: false,
+        },
+        recovery: { type: [{ _id: false, h: String, used: { type: Boolean, default: false } }], default: undefined, select: false },
     },
     { timestamps: true }
 );
@@ -56,6 +74,8 @@ function toPublic(doc, ret) {
     delete ret.passwordHash;
     delete ret.tokenVersion;
     delete ret.apiTokenEpoch;
+    delete ret.totp;
+    delete ret.recovery;
     return ret;
 }
 

@@ -713,6 +713,60 @@ const paths = {
             },
         },
     },
+    '/auth/login/2fa': {
+        post: {
+            tags: ['Authentication'],
+            summary: 'Log in: the second factor',
+            description: 'When the account has two-factor sign-in, `POST /auth/login` answers `{ twoFactor: true, challenge, expiresIn, recoveryOnly }` instead of a token. '
+                + 'This step sends the challenge with the code of the authenticator app or with a recovery code. A challenge lasts 5 minutes, ends after 5 wrong codes and works once; '
+                + 'a code works once. When the code can not be checked on this server (no key, or the secret does not decrypt) the answer is 403: only a recovery code works then. '
+                + 'With `session: "cookie"` (and `X-CSRF-Protection: 1`) the session is set as a cookie, as with `/auth/login`.',
+            security: [],
+            requestBody: body({ type: 'object', properties: { challenge: { type: 'string' }, code: { type: 'string', example: '123456' }, recoveryCode: { type: 'string', example: 'ABCD-EFGH-JKLM' }, session: { type: 'string', enum: ['cookie'] } } }),
+            responses: {
+                200: ok('The token and the user (with a recovery code also recoveryCodesLeft)', ref('Login')),
+                400: ERRORS[400],
+                401: error('A wrong code, or the sign-in has expired'),
+                403: error('The code can not be checked on this server: use a recovery code'),
+                429: error('Too many failed sign-ins from this address'),
+            },
+        },
+    },
+    '/auth/2fa': {
+        get: {
+            tags: ['Two-factor sign-in'],
+            summary: 'Two-factor sign-in of the current user',
+            description: '`{ available, required, enabled, enabledAt, recoveryCodesLeft, serverTime }`. Not with an API token.',
+            responses: responses({ 200: ok('The state', { type: 'object' }) }, 403),
+        },
+    },
+    '/auth/2fa/enrol': {
+        post: {
+            tags: ['Two-factor sign-in'],
+            summary: 'Start the setup',
+            description: 'With the password again. Answers the `otpauth://` address (for a QR code) and the setup key; nothing changes until `/auth/2fa/enrol/confirm` proves a code within 15 minutes.',
+            requestBody: body({ type: 'object', properties: { password: { type: 'string' } } }),
+            responses: responses({ 200: ok('The setup key', { type: 'object', properties: { uri: { type: 'string' }, key: { type: 'string' } } }) }, 400, 403, 409),
+        },
+    },
+    '/auth/2fa/enrol/confirm': {
+        post: {
+            tags: ['Two-factor sign-in'],
+            summary: 'Switch it on with a code of the app',
+            description: 'Answers the 10 recovery codes, once. Every session of the user ends; the current one is issued again (the token in the answer, or the cookie).',
+            requestBody: body({ type: 'object', properties: { code: { type: 'string' } } }),
+            responses: responses({ 200: ok('The recovery codes', { type: 'object', properties: { recoveryCodes: { type: 'array', items: { type: 'string' } }, token: { type: 'string' } } }) }, 400, 403, 409),
+        },
+    },
+    '/auth/2fa/disable': {
+        post: {
+            tags: ['Two-factor sign-in'],
+            summary: 'Switch it off',
+            description: 'With the password and a current code (or a recovery code). Every session of the user ends; the current one is issued again.',
+            requestBody: body({ type: 'object', properties: { password: { type: 'string' }, code: { type: 'string' }, recoveryCode: { type: 'string' } } }),
+            responses: responses({ 200: ok('Off', { type: 'object', properties: { token: { type: 'string' } } }) }, 400, 403, 409),
+        },
+    },
     '/auth/me': {
         get: {
             tags: ['Authentication'],
@@ -833,6 +887,15 @@ const paths = {
             summary: 'Revoke every token of a user',
             description: 'Yourself, or anyone with the `admin` role.',
             responses: responses({ 204: { description: 'Revoked' } }, 403, 404),
+        },
+    },
+    '/users/{id}/2fa/reset': {
+        parameters: [USER_ID],
+        post: {
+            tags: ['Two-factor sign-in'],
+            summary: 'Reset the two-factor sign-in of another user',
+            description: 'Admins only, not of their own account. It is off and the sessions of the user end; their API tokens stay valid (`apiTokens` counts the active ones, revoke them with `/users/{id}/tokens/revoke-all`). On the server: `node scripts/reset-2fa.js <user>`.',
+            responses: responses({ 200: ok('Reset', { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, wasOn: { type: 'boolean' }, apiTokens: { type: 'integer' } } }) }, 403, 404),
         },
     },
 

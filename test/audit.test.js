@@ -101,6 +101,7 @@ test('route inventory: every route that changes something is audited, and checks
     // server's query reports are data, not a change of the configuration; a certificate test installs nothing.
     const EXEMPT = new Map([
         ['POST /login', 'sign-in event'],
+        ['POST /login/2fa', 'sign-in event (the second factor, AES-19)'],
         ['POST /logout', 'sign-in event'],
         ['POST /queries', 'query reports of the name server'],
         ['POST /test', 'a dry run against the staging authority'],

@@ -75,6 +75,8 @@ async function call(token, method, route, body) {
 }
 const withDb = (name, fn) => test(name, async (t) => (up ? fn(t) : t.skip('no MongoDB')));
 const inDays = (days) => new Date(Date.now() + days * DAY).toISOString();
+// odin_<id>_<secret>: the secret is base64url and may hold "_" itself, so it is not split at every "_"
+const parts = (token) => token.match(/^odin_([0-9a-f]{24})_([A-Za-z0-9_-]{43})$/);
 async function mint(owner, fields) {
     const res = await call(sessions[owner], 'POST', '/tokens', { name: `${owner} token`, expiresAt: inDays(30), ...fields });
     assert.equal(res.status, 201, JSON.stringify(res.body));
@@ -84,7 +86,7 @@ async function mint(owner, fields) {
 withDb('a token is shown once and stored only as a hash', async () => {
     const made = await mint('evan', { scopes: ['zones:read'] });
     assert.match(made.token, /^odin_[0-9a-f]{24}_[A-Za-z0-9_-]{43}$/);
-    const secret = made.token.split('_')[2];
+    const [, , secret] = parts(made.token);
     const stored = await ApiToken.findById(made.id).select('+hash').lean();
     assert.equal(stored.hash.length, 64);
     assert.ok(!JSON.stringify(stored).includes(secret), 'the secret is not in the database');
@@ -203,7 +205,7 @@ withDb('a token limited to zones reaches no export, monitoring or blocking, even
 
 withDb('unknown id, wrong secret, expired, revoked, other network: the same 401, audited as denied', async () => {
     const made = await mint('evan', { scopes: ['zones:read'] });
-    const [, id, secret] = made.token.split('_');
+    const [, id, secret] = parts(made.token);
     const fenced = (await mint('evan', { scopes: ['zones:read'], networks: ['10.0.0.0/8'] })).token;
     const local = (await mint('evan', { scopes: ['zones:read'], networks: ['127.0.0.0/8', '::1'] })).token;
     assert.equal((await call(local, 'GET', '/zones')).status, 200);

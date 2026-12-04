@@ -39,4 +39,5 @@ module.exports = {
     AuditCounter: require('./auditCounterModel'),
     AuthGuard: require('./authGuardModel'),
     ApiToken: require('./apiTokenModel'),
+    AuthChallenge: require('./authChallengeModel'),
 };
