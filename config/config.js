@@ -1,6 +1,8 @@
 // Every value can be overridden with an environment variable, so secrets
 // do not have to live in this file outside of development.
 const env = process.env;
+// AES-103: login tokens are never signed with a key that anyone can know. "Test" was the default of older versions.
+const ownSecret = env.FREYA_SECRET && env.FREYA_SECRET !== 'Test' ? env.FREYA_SECRET : null;
 
 const bool = (value, fallback) =>
     value === undefined ? fallback : ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
@@ -27,7 +29,9 @@ module.exports = Object.freeze({
     serverName: env.FREYA_SERVER_NAME || 'freya-ns-api-1',
     companyName: env.FREYA_COMPANY_NAME || 'YourCompany',
 
-    secret: env.FREYA_SECRET || 'Test',
+    // without one of its own a random key for this run: signing in lasts until the server is restarted
+    secret: ownSecret ?? require('crypto').randomBytes(32).toString('hex'),
+    secretIsPrivate: ownSecret !== null,
     tokenExpiresIn: env.FREYA_TOKEN_EXPIRES_IN || '1h',
     httpServerPort: Number(env.FREYA_HTTP_PORT) || 45451,
     httpsServerPort: Number(env.FREYA_HTTPS_PORT) || 45452,

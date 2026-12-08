@@ -80,7 +80,7 @@ environment variable, so secrets do not have to be stored in the file.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `FREYA_TYPE` | `DEV` | Environment type. Anything other than `DEV` requires a private `FREYA_SECRET` |
-| `FREYA_SECRET` | `Test` | Key used to sign login tokens |
+| `FREYA_SECRET` | a random one | Key used to sign login tokens. Without it (or with `Test`, the default of older versions) a new key is made at every start, so everybody signs in again after a restart |
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
