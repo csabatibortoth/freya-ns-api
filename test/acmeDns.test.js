@@ -1,5 +1,5 @@
 // AES-4: the acme-dns compatible endpoint against the real app and MongoDB (FREYA_TEST_MONGO; skipped without one).
-Object.assign(process.env, { FREYA_LOGGING_ENABLED: 'false', FREYA_ACMEDNS_ZONE: 'auth.example.test.' });
+Object.assign(process.env, { FREYA_LOGGING_ENABLED: 'false', FREYA_ACMEDNS_ZONE: 'auth.example.test.', FREYA_TRUSTED_PROXIES: '127.0.0.1' });
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
@@ -42,7 +42,7 @@ const call = async (method, url, { token, headers = {}, body } = {}) => {
 const value = (letter) => letter.repeat(43);
 const served = async (name) => (await require('../model/mongoDB/recordModel').find({ name, type: 'TXT' }).lean()).map((r) => r.data.target[0]).sort().join('');
 const update = (account, txt, extra = {}) => call('POST', '/acme-dns/update', {
-    headers: { 'x-api-user': account.username, 'x-api-key': extra.key ?? account.password }, body: { subdomain: extra.subdomain ?? account.subdomain, txt },
+    headers: { 'x-forwarded-proto': extra.proto ?? 'https', 'x-api-user': account.username, 'x-api-key': extra.key ?? account.password }, body: { subdomain: extra.subdomain ?? account.subdomain, txt },
 });
 
 test('only an admin makes credentials, and only when the zone is here', async (t) => {
@@ -85,4 +85,39 @@ test('a credential limited to networks is refused from elsewhere', async (t) => 
     assert.equal((await update(away, value('a'))).status, 401);
     const here = (await call('POST', '/acme-dns/register', { token: admin, body: { allowfrom: ['127.0.0.1'] } })).body;
     assert.equal((await update(here, value('a'))).status, 200);
+});
+
+test('over plain HTTP an update is refused', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const account = (await call('POST', '/acme-dns/register', { token: admin, body: {} })).body;
+    assert.equal((await update(account, value('a'), { proto: 'http' })).status, 403);
+    assert.equal(await served(account.fulldomain), '');
+});
+
+// the first removal of old values is slow, so a later request overtakes it
+async function overtaking(first, second) {
+    const Record = require('../model/mongoDB/recordModel');
+    const original = Record.deleteMany;
+    let slow = true;
+    Record.deleteMany = function (...args) {
+        if (!slow) return original.apply(this, args);
+        slow = false;
+        return new Promise((resolve) => setTimeout(resolve, 400)).then(() => original.apply(this, args));
+    };
+    try {
+        const one = first();
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        await Promise.all([one, second()]);
+    } finally {
+        Record.deleteMany = original;
+    }
+}
+
+test('updates at the same moment, and a deletion during one, leave what is stored', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const account = (await call('POST', '/acme-dns/register', { token: admin, body: {} })).body;
+    await overtaking(() => update(account, value('a')), () => update(account, value('b')));
+    assert.equal(await served(account.fulldomain), 'ab');
+    await overtaking(() => update(account, value('c')), () => call('DELETE', `/acme-dns/accounts/${account.id}`, { token: admin }));
+    assert.equal(await served(account.fulldomain), '');
 });

@@ -8,6 +8,7 @@ const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'freya-caa-'));
 const ACCOUNT = 'https://acme-v02.api.letsencrypt.org/acme/acct/42';
 fs.mkdirSync(path.join(folder, 'acme-v02.api.letsencrypt.org'));
 fs.writeFileSync(path.join(folder, 'acme-v02.api.letsencrypt.org', 'account.url'), `${ACCOUNT}\n`);
+fs.writeFileSync(path.join(folder, 'acme-v02.api.letsencrypt.org', 'account.key'), 'not read while the address is noted');
 Object.assign(process.env, {
     FREYA_LOGGING_ENABLED: 'false', FREYA_ACME_FOLDER: folder, FREYA_ACME_DIRECTORY: 'production', FREYA_ACME_CHALLENGE: 'dns-01',
     FREYA_HTTPS_CERT_SOURCE: 'letsencrypt', FREYA_HTTPS_DOMAINS: 'dns.example.test,*.example.test',

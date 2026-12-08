@@ -477,10 +477,11 @@ function status() {
 // account is never made here). null when it can not be known.
 async function accountUri() {
     const files = acmeFiles();
+    const accountKey = await fs.promises.readFile(files.account).catch(() => null);
+    // without the key the next order makes a new account: a noted address would be that of the old one
+    if (!accountKey) return null;
     const noted = await fs.promises.readFile(files.accountUrl, 'utf8').catch(() => null);
     if (noted?.trim()) return noted.trim();
-    const accountKey = await fs.promises.readFile(files.account).catch(() => null);
-    if (!accountKey) return null;
     try {
         const acme = require('acme-client');
         const client = new acme.Client({ directoryUrl: acmeDirectoryUrl(), accountKey });

@@ -316,8 +316,14 @@ class Import {
         found.tokenVersion += 1; // the sessions of the account as it was stop working
         found.apiTokenEpoch = (found.apiTokenEpoch ?? 0) + 1; // and its API tokens (AES-20)
         // the guard first when the user stops being an admin, last when they become one (AES-21)
+        const demoted = !adminGuard.isEffectiveAdmin(found) && (await adminGuard.isCounted(found._id));
         if (!adminGuard.isEffectiveAdmin(found)) await adminGuard.removeAdmin(found._id);
-        await found.save();
+        try {
+            await found.save();
+        } catch (err) {
+            if (demoted) await adminGuard.addAdmin(found._id); // refused (e-mail in use): still the admin it was
+            throw err;
+        }
         if (adminGuard.isEffectiveAdmin(found)) await adminGuard.addAdmin(found._id);
         logService.addSecurityLogInfoEntry('User overwritten by import: ', username, ' by ', this.actor?.username);
         return 'updated';
@@ -326,10 +332,14 @@ class Import {
     // What user() would do, with the checks that the database and the last-admin guard make when it writes
     async planUser(found, { username, ...fields }, adminGuard) {
         if (found && (!this.overwrite || found.id === this.actor?.id)) return 'skipped';
-        const user = found ?? new User({ username, ...fields });
+        // a copy: an item that is refused must leave what is planned as it was
+        const user = found ? User.hydrate(found.toObject()) : new User({ username, ...fields });
         if (found) user.set(fields);
         await user.validate();
-        const taken = this.planned.users.some((other) => other.id !== user.id && other.email === user.email) || (await User.exists({ email: user.email, _id: { $ne: user._id } }));
+        // of the accounts that are planned, their planned e-mail counts, not the stored one
+        const taken =
+            this.planned.users.some((other) => other.id !== user.id && other.email === user.email) ||
+            (await User.exists({ email: user.email, _id: { $nin: [user._id, ...this.planned.users.map((other) => other._id)] } }));
         if (taken) throw new HttpError(409, 'Already in use: email');
         this.planned.admins ??= new Set(await adminGuard.counted());
         const { admins } = this.planned;
@@ -338,7 +348,7 @@ class Import {
             admins.delete(user.id);
         }
         if (adminGuard.isEffectiveAdmin(user)) admins.add(user.id);
-        if (!found) this.planned.users.push(user);
+        this.planned.users = [...this.planned.users.filter((other) => other.id !== user.id), user];
         return found ? 'updated' : 'created';
     }
 }

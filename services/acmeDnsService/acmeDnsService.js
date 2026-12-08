@@ -59,12 +59,22 @@ async function register({ label = '', allowfrom = [] } = {}, user) {
     return { id: String(account._id), username: account.username, password, fulldomain: fulldomain(account.subdomain), subdomain: account.subdomain, allowfrom: account.allowfrom };
 }
 
-// The name server answers what the account holds now, and nothing else, at its name
-async function publish(account) {
-    const name = fulldomain(account.subdomain);
+const queues = new Map(); // account id -> the publish that runs or waits last
+
+// The name server answers what the account holds now, and nothing else, at its name. One at a time for an account, and
+// what is stored when its turn comes: a slower, older update must not take back a newer value, or revive a deleted one.
+function publish({ _id, subdomain }) {
+    const id = String(_id);
+    const run = (queues.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => write(subdomain, (await Account.findById(id))?.values ?? []));
+    queues.set(id, run);
+    return run.finally(() => queues.get(id) === run && queues.delete(id));
+}
+
+async function write(subdomain, values) {
+    const name = fulldomain(subdomain);
     const zone = await zones.zoneFor(name);
-    await Record.deleteMany({ name, type: 'TXT', transient: true, 'data.target': { $nin: account.values } });
-    for (const value of account.values) {
+    await Record.deleteMany({ name, type: 'TXT', transient: true, 'data.target': { $nin: values } });
+    for (const value of values) {
         const record = { zone: zone._id, name, type: 'TXT', 'data.target': value };
         await Record.updateOne(record, { $setOnInsert: { ttl: TTL, active: true, transient: true } }, { upsert: true });
     }
@@ -106,7 +116,6 @@ const list = async () => (await Account.find().sort({ createdAt: 1 })).map(prese
 async function remove(id) {
     const account = /^[0-9a-f]{24}$/.test(id) ? await Account.findByIdAndDelete(id) : null;
     if (!account) throw new HttpError(404, 'Credential not found');
-    account.values = [];
     await publish(account).catch(() => {}); // a zone that is gone answers nothing anyway
 }
 

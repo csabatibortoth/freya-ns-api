@@ -28,7 +28,8 @@ const valueFor = ({ accountUri, challenge }) =>
  *   { domain, name, zone: { id, name } | null, state, existing: [{ at, tag, value }], record | null, anyAccount | null }
  * state: 'outside' (no zone of this server holds it), 'open' (any authority may issue: `record` restricts it),
  * 'restricted' (only Let's Encrypt, and this server may), 'shared' (others may as well), 'blocked' (this server could NOT
- * renew), 'cname' (a CNAME is there: no CAA record can stand beside it).
+ * renew), 'cname' (a CNAME is there: no CAA record can stand beside it), 'unknown' (a record names an account, and the
+ * address of this server's account is not known).
  * zones: [{ _id, name }] active zones; records: [{ zone, name, type: 'CAA' | 'CNAME', data }] active records of them.
  */
 function evaluate({ domains, zones, records, accountUri, challenge }) {
@@ -55,9 +56,12 @@ function evaluate({ domains, zones, records, accountUri, challenge }) {
         }
         // what this server uses to prove the name
         const method = challenge === 'auto' ? (wildcard ? 'dns-01' : 'http-01') : challenge;
-        const allows = (rule) =>
-            rule.issuer === CA && (!rule.accountUri || !accountUri || rule.accountUri === accountUri) && (!rule.methods || rule.methods.includes(method));
-        const state = !rules.some(allows) ? 'blocked' : rules.every((rule) => rule.issuer === CA) ? 'restricted' : 'shared';
+        const mayAllow = (rule) => rule.issuer === CA && (!rule.methods || rule.methods.includes(method));
+        const allows = (rule) => mayAllow(rule) && (!rule.accountUri || rule.accountUri === accountUri);
+        // without the account's address a record that names one can not be judged
+        const state = !rules.some(allows)
+            ? !accountUri && rules.some(mayAllow) ? 'unknown' : 'blocked'
+            : rules.every((rule) => rule.issuer === CA) ? 'restricted' : 'shared';
         return { ...entry, state, existing: set };
     });
 }

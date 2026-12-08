@@ -66,6 +66,11 @@ const messy = () => ({
             user('carol'), user('carol', { displayName: 'twice' }), user('dave', { email: 'carol@example.com' }), user('x'),
             user('boss', { role: 'reader' }), user('second', { role: 'admin' }), user('boss', { role: 'reader' }),
             user('eve', { zones: [{ zone: 'new.test', rights: 'edit' }] }),
+            // an update moves an e-mail: the old one is free after it, the new one taken
+            user('alice', { email: 'moved@example.com' }), user('frank', { email: 'alice@example.com' }), user('gina', { email: 'moved@example.com' }),
+            user('alice', { email: 'carol@example.com' }), user('hank', { email: 'moved@example.com' }),
+            // a demotion that is refused leaves the admin counted
+            user('third', { role: 'reader', email: 'carol@example.com' }),
         ],
     },
 });
@@ -75,7 +80,7 @@ async function seed() {
     await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
     await backup.importData({ format: 'freya-ns-api-export', formatVersion: 1, data: {
         zones: [{ name: 'old.test', soa: { host: 'ns1.old.test' }, ttl: 600, records: [a('www.old.test', '198.51.100.1')] }],
-        users: [user('boss', { role: 'admin' })],
+        users: [user('boss', { role: 'admin' }), user('alice'), user('third', { role: 'admin' })],
     } }, {}, { id: null, username: 'seed', role: 'admin' });
 }
 
@@ -92,6 +97,9 @@ for (const existing of ['skip', 'overwrite']) {
         const { dryRun, ...rest } = dry;
         assert.equal(dryRun, true);
         assert.deepEqual(JSON.parse(JSON.stringify(rest)), JSON.parse(JSON.stringify(real)));
+        const guard = require('../services/userService/adminGuard');
+        const third = await require('../model/mongoDB/userModel').findOne({ username: 'third' });
+        assert.ok(await guard.isCounted(third._id), 'the refused demotion kept the admin');
         assert.ok(real.records.failed >= 5 && real.users.failed >= 2, JSON.stringify(real));
     });
 }

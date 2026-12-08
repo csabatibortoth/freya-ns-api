@@ -1,5 +1,6 @@
 const express = require('express');
 
+const config = require('../config/config');
 const { authenticate, requireRole } = require('../services/authService/authService');
 const { audited } = require('../services/auditService/auditService');
 const acmeDns = require('../services/acmeDnsService/acmeDnsService');
@@ -15,6 +16,8 @@ router.use((req, res, next) => next(acmeDns.enabled() ? undefined : new HttpErro
 const open = (req, res, next) => next();
 open.authorizes = ['everybody: says only that the endpoint is there'];
 const credential = async (req, res, next) => {
+    // req.secure: TLS of this server, or of a proxy of FREYA_TRUSTED_PROXIES
+    if (!req.secure && !config.acmeDnsAllowHttp) throw new HttpError(403, 'HTTPS is needed: the key would travel unencrypted (FREYA_ACMEDNS_ALLOW_HTTP=true allows it)');
     req.acmeAccount = await acmeDns.accountOf({ username: req.get('x-api-user'), key: req.get('x-api-key'), ip: req.ip });
     next();
 };
