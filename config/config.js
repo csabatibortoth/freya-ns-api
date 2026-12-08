@@ -120,6 +120,9 @@ module.exports = Object.freeze({
     // Two-factor sign-in (AES-19): the key that encrypts the TOTP secrets, 32 bytes in base64 (openssl rand -base64 32).
     // Only from the environment. Without it 2FA is not offered; an enrolled account then signs in with a recovery code.
     totpKey: env.FREYA_TOTP_KEY || '',
+    // DNSSEC (AES-34): the key that encrypts the private keys of the signed zones, 32 bytes in base64
+    // (openssl rand -base64 32). Only from the environment. Without it no zone can be signed.
+    dnssecKey: env.FREYA_DNSSEC_KEY || '',
     // Admins must use two-factor sign-in: an admin without it can only set it up after the password
     totpRequiredForAdmins: bool(env.FREYA_TOTP_REQUIRED_FOR_ADMINS, false),
     // The name of the session cookie of the browser (__Host-<name> on HTTPS)

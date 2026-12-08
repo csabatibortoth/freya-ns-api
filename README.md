@@ -1277,6 +1277,19 @@ download that fails is written to the error log.
 | `services/` | Authentication, users, zones and records, blocking, monitoring, export and import, the certificate of HTTPS, logging and server start-up |
 | `model/mongoDB/` | Database connection and data models |
 
+## DNSSEC
+
+A zone is unsigned until signing is switched on for it. It needs `FREYA_DNSSEC_KEY` (32 bytes in base64, `openssl rand -base64 32`) in the environment: it encrypts the private keys, which are in no answer of the API and in no export. Keep a copy of it; without it the keys can not be read. This package stores the keys and makes the signatures; the name server has to serve them (Odin NS Manager).
+
+| Method and path (under a zone) | |
+|---|---|
+| `GET /dnssec` | Whether the zone is signed, and per key the `DS` record for the parent zone or registrar |
+| `POST /dnssec` | Switches signing on (ECDSA P-256, algorithm 13). Called again: adds the second key of a key change |
+| `DELETE /dnssec/keys/:keyId` | Removes the old key of a key change |
+| `DELETE /dnssec` | Switches signing off |
+
+**Key change:** add the second key, wait for the TTL of the `DNSKEY` records, replace the `DS` record at the parent with the new one, wait for the TTL of the old `DS`, remove the old key. **Switching off:** remove the `DS` record at the parent first and wait for its TTL, or the zone stops resolving for validating resolvers.
+
 ## Release notes
 
 ### 2.15.2

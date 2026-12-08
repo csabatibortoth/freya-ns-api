@@ -123,6 +123,7 @@ async function deleteZone(id, actor) {
         throw new HttpError(409, `${zone.name} is a copy of the zone of the name server ${zone.secondary.primary}: remove it from the secondary zones in the settings`);
     }
     const { deletedCount } = await Record.deleteMany({ zone: zone._id });
+    await require('../../model/mongoDB/zoneKeyModel').deleteMany({ zone: zone._id });
     await zone.deleteOne();
     logService.addInfoLogBasicInfoEntry(
         'DNS zone deleted: ', zone.name, ' with ', deletedCount, ' record(s) by ', actor?.username

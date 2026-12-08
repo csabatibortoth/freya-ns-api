@@ -5,6 +5,7 @@ const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
 const zoneService = require('../services/dnsService/zoneService');
 const zoneChecks = require('../services/dnsService/zoneChecks');
+const dnssecService = require('../services/dnsService/dnssecService');
 
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
@@ -42,6 +43,24 @@ router.patch('/:zoneId', audited('zone.update', { kind: 'zone', param: 'zoneId' 
 
 router.delete('/:zoneId', audited('zone.delete', { kind: 'zone', param: 'zoneId' }), requireCan('zone.manage'), async (req, res) => {
     res.locals.auditTarget = await zoneService.deleteZone(req.params.zoneId, req.user);
+    res.status(204).end();
+});
+
+// DNSSEC (AES-34): the state and the DS records; POST switches it on or starts a key change
+router.get('/:zoneId/dnssec', requireCan('zone.read'), async (req, res) => {
+    res.json(await dnssecService.status(req.params.zoneId));
+});
+
+router.post('/:zoneId/dnssec', audited('zone.dnssec.key', { kind: 'zone', param: 'zoneId' }), requireCan('zone.manage'), async (req, res) => {
+    res.status(201).json(await dnssecService.addKey(req.params.zoneId, req.user));
+});
+
+router.delete('/:zoneId/dnssec/keys/:keyId', audited('zone.dnssec.keyRemoved', { kind: 'zone', param: 'zoneId' }), requireCan('zone.manage'), async (req, res) => {
+    res.json(await dnssecService.removeKey(req.params.zoneId, req.params.keyId, req.user));
+});
+
+router.delete('/:zoneId/dnssec', audited('zone.dnssec.off', { kind: 'zone', param: 'zoneId' }), requireCan('zone.manage'), async (req, res) => {
+    await dnssecService.disable(req.params.zoneId, req.user);
     res.status(204).end();
 });
 
