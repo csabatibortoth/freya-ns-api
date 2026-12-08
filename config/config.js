@@ -37,6 +37,8 @@ module.exports = Object.freeze({
     httpsServerPort: Number(env.FREYA_HTTPS_PORT) || 45452,
     httpEnabled: bool(env.FREYA_HTTP_ENABLED, true),
     httpsEnabled: bool(env.FREYA_HTTPS_ENABLED, false),
+    // acme-dns compatible endpoint (AES-4): the zone (of this server) the names of its clients are in. Empty: off.
+    acmeDnsZone: (env.FREYA_ACMEDNS_ZONE || '').trim().toLowerCase().replace(/\.$/, ''),
     // AES-103: plain HTTP carries passwords and tokens, so only this machine reaches it unless an address is set.
     // "*" is every address. HTTPS listens on every address.
     httpAddress: (env.FREYA_HTTP_ADDRESS || '').trim() || '127.0.0.1',

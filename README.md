@@ -83,6 +83,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_SECRET` | a random one | Key used to sign login tokens. Without it (or with `Test`, the default of older versions) a new key is made at every start, so everybody signs in again after a restart |
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
+| `FREYA_ACMEDNS_ZONE` | – | The zone of the [acme-dns endpoint](#acme-dns-endpoint-for-other-servers-and-tools); empty: off |
 | `FREYA_HTTP_ADDRESS` | `127.0.0.1` | The address plain HTTP listens on: only this machine unless set. `*` is every address (also in a container whose port is published). Passwords and tokens travel unencrypted over plain HTTP: use HTTPS for access over a network |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
 | `FREYA_HTTPS_CERT_SOURCE` | `letsencrypt` | Where the certificate comes from: `letsencrypt` or `custom` |
@@ -337,6 +338,24 @@ With `accounturi`:
 - a new account (the ACME folder lost, or another server) cannot renew until the record is changed.
 
 The same answer says `blocked` when an existing record would stop the renewal.
+
+### acme-dns endpoint (for other servers and tools)
+
+Other programs (certbot, lego, acme.sh, Caddy, Traefik) can prove a name for Let's Encrypt through a zone of this
+server, with an API compatible with [acme-dns](https://github.com/joohoi/acme-dns). It is off until
+`FREYA_ACMEDNS_ZONE` names the zone (or a name inside a zone) the proofs live in, e.g. `auth.example.com`, delegated to
+this server. The address of the endpoint is `https://<this server>:45452/api/acme-dns`.
+
+1. An admin makes a credential: `POST /api/acme-dns/register` with `{ "label": "web server", "allowfrom": ["192.168.1.0/24"] }`
+   (both optional). The answer has `username`, `password` (shown only this once), `subdomain` and `fulldomain`. Unlike
+   acme-dns, **registering is not open**: a client that wants to register by itself gets 401, so give it the credential.
+2. At the DNS of the name to certify, once: `_acme-challenge.www.example.org CNAME <fulldomain>`.
+3. The client sends its proofs to `/api/acme-dns/update` (`X-Api-User`, `X-Api-Key`, `{ subdomain, txt }`).
+
+A credential can write the two newest TXT values of its own name and nothing else. `GET /api/acme-dns/accounts` lists
+the credentials, `DELETE /api/acme-dns/accounts/{id}` removes one. The records are served but not shown in the lists,
+not in the backup and **not transferred to secondary servers**: the zone has to be answered by this server alone.
+Use HTTPS: the key travels with every update.
 
 ### Custom certificate
 
