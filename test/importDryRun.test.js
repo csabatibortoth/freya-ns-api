@@ -108,3 +108,18 @@ test('a mistyped dryRun imports nothing', async (t) => {
     if (!up) return t.skip('no MongoDB');
     await assert.rejects(backup.importData(messy(), { dryRun: 'yes' }, { username: 't' }), /dryRun must be true or false/);
 });
+
+test('a zone is not created at a name that is a CNAME, in the dry run as for real (AES-31)', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const document = (data) => ({ format: 'freya-ns-api-export', formatVersion: 1, data });
+    const zone = (name, records = []) => ({ name, soa: { host: `ns1.${name}` }, records });
+    await backup.importData(document({ records: [cname('taken.example', 'x.test')] }), {}, {});
+    for (const dryRun of ['true', 'false']) {
+        const report = await backup.importData(
+            document({ zones: [zone('taken.example'), zone(`outer-${dryRun}.example`, [cname(`sub.outer-${dryRun}.example`, 'x.test')]), zone(`sub.outer-${dryRun}.example`)] }),
+            { dryRun }, {},
+        );
+        assert.deepEqual([report.zones.created, report.zones.failed], [1, 2], `dry run ${dryRun}`);
+        assert.match(report.errors[0].error, /is a CNAME, and cannot be a zone/);
+    }
+});

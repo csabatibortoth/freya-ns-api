@@ -1279,6 +1279,10 @@ download that fails is written to the error log.
 
 ## Release notes
 
+### 2.15.2
+
+- A zone can no longer be created (through the API or the import) at a name that is a CNAME record (AES-31).
+
 ### 2.15.1
 
 - njord-ns-server 2.7.0, which no longer brings `bunyan` and the old `mv`, `rimraf` and `glob` with it (`npm audit` advisories, AES-107). No change of the API.

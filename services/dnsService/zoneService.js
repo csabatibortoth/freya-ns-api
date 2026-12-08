@@ -73,6 +73,13 @@ async function createZone(data, actor, options = {}) {
     if (data.ttl != null) zone.ttl = dnsData.parseTtl(data.ttl);
     if (data.active !== undefined) zone.active = dnsData.parseActive(data.active);
 
+    // The name of a zone has a SOA record, so it can not be a CNAME (AES-31): the other direction of the check of a record.
+    // Required here: recordModel is only needed for this.
+    const Record = require('../../model/mongoDB/recordModel');
+    if (options.planned?.records.some((record) => record.name === name && record.type === 'CNAME') || (await Record.exists({ name, type: 'CNAME' }))) {
+        throw new HttpError(409, `${name} is a CNAME, and cannot be a zone as well`);
+    }
+
     if (options.dryRun) {
         await zone.validate();
         return zone;
