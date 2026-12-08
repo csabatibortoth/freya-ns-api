@@ -105,4 +105,4 @@ async function removeLeftovers(db = models()) {
 
 const provider = () => ({ create, remove, visible });
 
-module.exports = { configure, provider, removeLeftovers, zoneFor, suffixes, PREFIX };
+module.exports = { configure, provider, removeLeftovers, zoneFor, touch, suffixes, PREFIX };

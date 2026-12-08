@@ -15,21 +15,20 @@ async function getSettings() {
 }
 
 // data: { enabled?, mode? }
-async function updateSettings(data, actor) {
+async function updateSettings(data, actor, options = {}) {
     dnsData.assertOnly(data, ['enabled', 'mode']);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
+    if (data.enabled !== undefined && typeof data.enabled !== 'boolean') throw dnsData.invalid({ enabled: 'enabled must be true or false' });
+    if (data.mode !== undefined && !BlockSettings.MODES.includes(data.mode)) {
+        throw dnsData.invalid({ mode: `mode must be one of: ${BlockSettings.MODES.join(', ')}` });
+    }
+    // loading makes the settings when there are none: not in a dry run
+    if (options.dryRun) return null;
+
     const settings = await loadSettings();
-    if (data.enabled !== undefined) {
-        if (typeof data.enabled !== 'boolean') throw dnsData.invalid({ enabled: 'enabled must be true or false' });
-        settings.enabled = data.enabled;
-    }
-    if (data.mode !== undefined) {
-        if (!BlockSettings.MODES.includes(data.mode)) {
-            throw dnsData.invalid({ mode: `mode must be one of: ${BlockSettings.MODES.join(', ')}` });
-        }
-        settings.mode = data.mode;
-    }
+    if (data.enabled !== undefined) settings.enabled = data.enabled;
+    if (data.mode !== undefined) settings.mode = data.mode;
 
     await settings.save();
     logService.addInfoLogBasicInfoEntry(

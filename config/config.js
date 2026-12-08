@@ -1,6 +1,8 @@
 // Every value can be overridden with an environment variable, so secrets
 // do not have to live in this file outside of development.
 const env = process.env;
+// AES-103: login tokens are never signed with a key that anyone can know. "Test" was the default of older versions.
+const ownSecret = env.FREYA_SECRET && env.FREYA_SECRET !== 'Test' ? env.FREYA_SECRET : null;
 
 const bool = (value, fallback) =>
     value === undefined ? fallback : ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
@@ -27,12 +29,21 @@ module.exports = Object.freeze({
     serverName: env.FREYA_SERVER_NAME || 'freya-ns-api-1',
     companyName: env.FREYA_COMPANY_NAME || 'YourCompany',
 
-    secret: env.FREYA_SECRET || 'Test',
+    // without one of its own a random key for this run: signing in lasts until the server is restarted
+    secret: ownSecret ?? require('crypto').randomBytes(32).toString('hex'),
+    secretIsPrivate: ownSecret !== null,
     tokenExpiresIn: env.FREYA_TOKEN_EXPIRES_IN || '1h',
     httpServerPort: Number(env.FREYA_HTTP_PORT) || 45451,
     httpsServerPort: Number(env.FREYA_HTTPS_PORT) || 45452,
     httpEnabled: bool(env.FREYA_HTTP_ENABLED, true),
     httpsEnabled: bool(env.FREYA_HTTPS_ENABLED, false),
+    // acme-dns compatible endpoint (AES-4): the zone (of this server) the names of its clients are in. Empty: off.
+    acmeDnsZone: (env.FREYA_ACMEDNS_ZONE || '').trim().toLowerCase().replace(/\.$/, ''),
+    // the update key of that endpoint travels in a header: plain HTTP only when asked for
+    acmeDnsAllowHttp: env.FREYA_ACMEDNS_ALLOW_HTTP === 'true',
+    // AES-103: plain HTTP carries passwords and tokens, so only this machine reaches it unless an address is set.
+    // "*" is every address. HTTPS listens on every address.
+    httpAddress: (env.FREYA_HTTP_ADDRESS || '').trim() || '127.0.0.1',
     // Where the certificate of HTTPS comes from. letsencrypt: requested and renewed by the server itself.
     // custom: a private key and a certificate from anywhere else, in the two files below.
     httpsCertSource: (env.FREYA_HTTPS_CERT_SOURCE || 'letsencrypt').trim().toLowerCase(),

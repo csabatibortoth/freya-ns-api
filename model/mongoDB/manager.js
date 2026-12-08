@@ -28,6 +28,7 @@ module.exports = {
     User: require('./userModel'),
     Zone: require('./zoneModel'),
     Record: require('./recordModel'),
+    AcmeDnsAccount: require('./acmeDnsAccountModel'),
     BlockList: require('./blockListModel'),
     BlockEntry: require('./blockEntryModel'),
     BlockRule: require('./blockRuleModel'),

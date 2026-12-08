@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.14.0. It is the administrative
+Management API for the Freya DNS server, version 2.15.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -80,9 +80,12 @@ environment variable, so secrets do not have to be stored in the file.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `FREYA_TYPE` | `DEV` | Environment type. Anything other than `DEV` requires a private `FREYA_SECRET` |
-| `FREYA_SECRET` | `Test` | Key used to sign login tokens |
+| `FREYA_SECRET` | a random one | Key used to sign login tokens. Without it (or with `Test`, the default of older versions) a new key is made at every start, so everybody signs in again after a restart |
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
+| `FREYA_ACMEDNS_ZONE` | – | The zone of the [acme-dns endpoint](#acme-dns-endpoint-for-other-servers-and-tools); empty: off |
+| `FREYA_ACMEDNS_ALLOW_HTTP` | `false` | Accept registrations and updates of the acme-dns endpoint over plain HTTP: the key then travels unencrypted. Behind a proxy that ends TLS, set `FREYA_TRUSTED_PROXIES` instead |
+| `FREYA_HTTP_ADDRESS` | `127.0.0.1` | The address plain HTTP listens on: only this machine unless set. `*` is every address (also in a container whose port is published). Passwords and tokens travel unencrypted over plain HTTP: use HTTPS for access over a network |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
 | `FREYA_HTTPS_CERT_SOURCE` | `letsencrypt` | Where the certificate comes from: `letsencrypt` or `custom` |
 | `FREYA_HTTPS_DOMAINS` | – | `letsencrypt`: the public names of this server, comma separated. Required |
@@ -322,6 +325,39 @@ the names, the challenge or the provider, and before the first real order. One
 test runs at a time; the result is remembered as `lastTest` in the certificate
 status. A directory that you configured on purpose (not `production`) is used
 as it is.
+
+### CAA records
+
+A CAA record says which authority may issue certificates for a name (RFC 8659). `GET /certificate/caa` tells for every
+name of the certificate what holds now, and for a name that is still open the record that restricts it to Let's Encrypt
+and to the account of this server (`accounturi`, RFC 8657; with `validationmethods=dns-01` when the challenge is
+`dns-01`). Nothing is added by itself. It is about the names of the certificate only, never a whole zone.
+
+With `accounturi`:
+
+- the test against the staging authority is refused for that name (it uses a new account every time);
+- a new account (the ACME folder lost, or another server) cannot renew until the record is changed.
+
+The same answer says `blocked` when an existing record would stop the renewal.
+
+### acme-dns endpoint (for other servers and tools)
+
+Other programs (certbot, lego, acme.sh, Caddy, Traefik) can prove a name for Let's Encrypt through a zone of this
+server, with an API compatible with [acme-dns](https://github.com/joohoi/acme-dns). It is off until
+`FREYA_ACMEDNS_ZONE` names the zone (or a name inside a zone) the proofs live in, e.g. `auth.example.com`, delegated to
+this server. The address of the endpoint is `https://<this server>:45452/api/acme-dns`. Registering and updating over plain HTTP are
+refused, because the key is in the answer and in the request (see `FREYA_ACMEDNS_ALLOW_HTTP`).
+
+1. An admin makes a credential: `POST /api/acme-dns/register` with `{ "label": "web server", "allowfrom": ["192.168.1.0/24"] }`
+   (both optional). The answer has `username`, `password` (shown only this once), `subdomain` and `fulldomain`. Unlike
+   acme-dns, **registering is not open**: a client that wants to register by itself gets 401, so give it the credential.
+2. At the DNS of the name to certify, once: `_acme-challenge.www.example.org CNAME <fulldomain>`.
+3. The client sends its proofs to `/api/acme-dns/update` (`X-Api-User`, `X-Api-Key`, `{ subdomain, txt }`).
+
+A credential can write the two newest TXT values of its own name and nothing else. `GET /api/acme-dns/accounts` lists
+the credentials, `DELETE /api/acme-dns/accounts/{id}` removes one. The records are served but not shown in the lists,
+not in the backup and **not transferred to secondary servers**: the zone has to be answered by this server alone.
+Use HTTPS: the key travels with every update.
 
 ### Custom certificate
 
@@ -1015,7 +1051,7 @@ when the token also has `users:export`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/backup/export` | Everything as one JSON document |
-| POST | `/backup/import` | Read such a document into this system |
+| POST | `/backup/import` | Read such a document into this system. With `?dryRun=true`: the same report, with `"dryRun": true`, and nothing is written (since 2.15.0; an older server ignores it and imports, so check the version first) |
 
 ```
 curl -H "Authorization: Bearer <token>" \
@@ -1242,6 +1278,23 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.15.0
+
+**Check before upgrading** (security, only the standalone server):
+
+- Plain HTTP listens on `127.0.0.1` only. For access from other machines, or in a container with a published port, set `FREYA_HTTP_ADDRESS` (`*` for every address), or switch HTTPS on.
+- There is no default signing key any more. Without a private `FREYA_SECRET` (or with `Test`) a random one is made at every start; anything but `DEV` refuses to start without one.
+
+New:
+
+- CAA records: `GET /certificate/caa` says which authority may issue for each name of the certificate, and which record would restrict it.
+- An acme-dns compatible endpoint at `/api/acme-dns` for the DNS-01 challenges of other servers, off unless `FREYA_ACMEDNS_ZONE` is set. Credentials are made by an admin; registering and updating need HTTPS.
+- A dry run of the import: `POST /backup/import?dryRun=true` answers the report and writes nothing.
+
+Fixed: an import that was refused while lowering the role of an admin no longer takes their admin rights away.
+
+Package: only what is needed is shipped (no CI files or tests), and GitHub publishes it from the version tag, with provenance.
 
 ### 2.14.0
 

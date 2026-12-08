@@ -19,8 +19,12 @@ function loadModelService() {
 }
 
 async function main() {
-    if (config.type !== 'DEV' && config.secret === 'Test') {
+    if (config.type !== 'DEV' && !config.secretIsPrivate) {
         throw new Error('Set FREYA_SECRET to a private value before running outside of DEV.');
+    }
+
+    if (!config.secretIsPrivate) {
+        logService.addInfoLogBasicInfoEntry('FREYA_SECRET is not set - ', 'login tokens are signed with a random key: everybody signs in again after a restart');
     }
 
     const modelService = loadModelService();

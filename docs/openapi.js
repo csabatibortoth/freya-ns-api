@@ -1296,6 +1296,7 @@ const paths = {
                     { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' },
                     'What happens to what is there already: it is kept as it is, or updated from the export'
                 ),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'Every check, the same report (with `dryRun: true`), and nothing is written'),
             ],
             requestBody: body(ref('Export')),
             responses: responses({ 200: ok('What was done', ref('ImportReport')) }, 400, 403),
@@ -1336,6 +1337,41 @@ const paths = {
                 409: error('HTTPS is not enabled, or the custom files cannot be used'),
                 502: error('The certificate authority did not issue a certificate'),
             },
+        },
+    },
+    '/acme-dns/health': {
+        get: { tags: ['Certificate'], summary: 'acme-dns: is the endpoint there', description: 'Open. 404 while `FREYA_ACMEDNS_ZONE` is not set, as every `/acme-dns` address.', security: [], responses: { 200: { description: 'It is there' }, 404: error('The endpoint is off') } },
+    },
+    '/acme-dns/update': {
+        post: {
+            tags: ['Certificate'], summary: 'acme-dns: write the proof of a challenge', security: [],
+            description: 'With the headers `X-Api-User` and `X-Api-Key` of a credential, and the body `{ subdomain, txt }` (the 43 characters of the challenge). Keeps the two newest values.',
+            responses: { 200: ok('`{ txt }`', { type: 'object' }), 400: error('Not the value of a challenge'), 401: error('Unauthorized'), 404: error('The endpoint is off') },
+        },
+    },
+    '/acme-dns/register': {
+        post: {
+            tags: ['Certificate'], summary: 'acme-dns: make a credential',
+            description: 'Requires the `admin` role (unlike acme-dns, registering is not open). Body `{ label?, allowfrom? }`. The password is answered only this once.',
+            responses: responses({ 201: ok('`{ id, username, password, fulldomain, subdomain, allowfrom }`', { type: 'object' }) }, 400, 403),
+        },
+    },
+    '/acme-dns/accounts': {
+        get: { tags: ['Certificate'], summary: 'acme-dns: the credentials', description: 'Requires the `admin` role. No keys.', responses: responses({ 200: ok('`{ items }`', { type: 'object' }) }, 403) },
+    },
+    '/acme-dns/accounts/{id}': {
+        delete: { tags: ['Certificate'], summary: 'acme-dns: remove a credential and its records', description: 'Requires the `admin` role.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: responses({ 204: { description: 'Removed' } }, 403, 404) },
+    },
+    '/certificate/caa': {
+        get: {
+            tags: ['Certificate'],
+            summary: 'The CAA records of the names of the certificate',
+            description:
+                'Requires the `admin` role. For every name of the certificate: `state` is `outside` (no zone of this server holds it), `open` (any authority may issue), ' +
+                "`restricted` (only Let's Encrypt, and this server may), `shared` (others may too), `blocked` (this server could not renew) or `cname`. For an open name `record` " +
+                'is the record that restricts it to the account of this server, and `anyAccount` the one that allows every account of Let\'s Encrypt. Nothing is written: add ' +
+                'the record with the records of the zone. `available` is false, with a `reason`, unless the certificate comes from the production directory of Let\'s Encrypt.',
+            responses: responses({ 200: ok('`{ available, reason, accountUri, items: [{ domain, name, zone, state, existing, record, anyAccount }] }`', { type: 'object' }) }, 403),
         },
     },
     '/certificate/test': {

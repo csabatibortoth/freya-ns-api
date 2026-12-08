@@ -57,7 +57,8 @@ async function getZone(id) {
 }
 
 // data: { name, soa: { host, admin?, serial?, refresh?, retry?, expire?, ttl? }, ttl?, active? }
-async function createZone(data, actor) {
+// options.dryRun (here and in updateZone): every check, no write; the document is answered (the import's dry run, AES-5)
+async function createZone(data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'soa', 'ttl', 'active']);
 
     const name = dnsData.parseZoneName(data.name);
@@ -72,20 +73,24 @@ async function createZone(data, actor) {
     if (data.ttl != null) zone.ttl = dnsData.parseTtl(data.ttl);
     if (data.active !== undefined) zone.active = dnsData.parseActive(data.active);
 
+    if (options.dryRun) {
+        await zone.validate();
+        return zone;
+    }
     await zone.save();
     logService.addInfoLogBasicInfoEntry('DNS zone created: ', zone.name, ' by ', actor?.username);
     return zone.toJSON();
 }
 
 // data: { soa?, ttl?, active? } - the fields of soa that are left out keep their value.
-async function updateZone(id, data, actor) {
+async function updateZone(id, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'name' in data) {
         throw new HttpError(400, 'A zone cannot be renamed; create a new zone instead');
     }
     dnsData.assertOnly(data, ['soa', 'ttl', 'active']);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
-    const zone = await findZone(id);
+    const zone = options.doc ?? (await findZone(id));
     assertWritable(zone);
     if (data.soa !== undefined) {
         if (!dnsData.isObject(data.soa)) throw dnsData.invalid({ soa: 'soa must be an object' });
@@ -93,6 +98,10 @@ async function updateZone(id, data, actor) {
     }
     if (data.ttl != null) zone.ttl = dnsData.parseTtl(data.ttl);
     if (data.active !== undefined) zone.active = dnsData.parseActive(data.active);
+    if (options.dryRun) {
+        await zone.validate();
+        return zone;
+    }
     await zone.save();
     logService.addInfoLogBasicInfoEntry('DNS zone updated: ', zone.name, ' by ', actor?.username);
 

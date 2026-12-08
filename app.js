@@ -29,6 +29,9 @@ function createApp() {
     // Logging in is the only thing that can be done without a token; the rest of /auth checks it by itself.
     router.use('/auth', require('./routes/authRoutes'));
 
+    // acme-dns compatible (AES-4): its clients sign in with a credential of their own
+    router.use('/acme-dns', require('./routes/acmeDnsRoutes'));
+
     // Everything below this line requires signing in, including the paths that do not exist.
     router.use(authenticate);
     router.get('/', require('./services/authService/access').signedIn, (req, res) => {
