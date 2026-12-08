@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.14.0. It is the administrative
+Management API for the Freya DNS server, version 2.15.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1278,6 +1278,23 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.15.0
+
+**Check before upgrading** (security, only the standalone server):
+
+- Plain HTTP listens on `127.0.0.1` only. For access from other machines, or in a container with a published port, set `FREYA_HTTP_ADDRESS` (`*` for every address), or switch HTTPS on.
+- There is no default signing key any more. Without a private `FREYA_SECRET` (or with `Test`) a random one is made at every start; anything but `DEV` refuses to start without one.
+
+New:
+
+- CAA records: `GET /certificate/caa` says which authority may issue for each name of the certificate, and which record would restrict it.
+- An acme-dns compatible endpoint at `/api/acme-dns` for the DNS-01 challenges of other servers, off unless `FREYA_ACMEDNS_ZONE` is set. Credentials are made by an admin; registering and updating need HTTPS.
+- A dry run of the import: `POST /backup/import?dryRun=true` answers the report and writes nothing.
+
+Fixed: an import that was refused while lowering the role of an admin no longer takes their admin rights away.
+
+Package: only what is needed is shipped (no CI files or tests), and GitHub publishes it from the version tag, with provenance.
 
 ### 2.14.0
 

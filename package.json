@@ -1,6 +1,6 @@
 {
   "name": "freya-ns-api",
-  "version": "2.14.0",
+  "version": "2.15.0",
   "description": "",
   "main": "api.js",
   "scripts": {
@@ -8,7 +8,17 @@
     "dev": "nodemon api.js",
     "test": "node --require ./test/setup.cjs --test \"test/*.test.js\""
   },
-  "files": ["api.js", "app.js", "config/", "docs/", "model/", "routes/", "scripts/", "services/", "!services/logService/logs/"],
+  "files": [
+    "api.js",
+    "app.js",
+    "config/",
+    "docs/",
+    "model/",
+    "routes/",
+    "scripts/",
+    "services/",
+    "!services/logService/logs/"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/csabatibortoth/freya-ns-api.git"
