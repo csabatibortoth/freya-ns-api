@@ -5,10 +5,11 @@ const config = require('../../config/config');
 const certificateService = require('../certificateService/certificateService');
 const logService = require('../logService/logService');
 
-function listen(server, port, scheme) {
+// host: undefined listens on every address, IPv4 and IPv6
+function listen(server, port, scheme, host) {
     return new Promise((resolve, reject) => {
         server.once('error', reject);
-        server.listen(port, () => {
+        server.listen({ port, host }, () => {
             server.off('error', reject);
             console.log(`Magic happens at ${scheme}://localhost:${server.address().port}`);
             resolve(server);
@@ -17,7 +18,7 @@ function listen(server, port, scheme) {
 }
 
 function startHTTPServer(app, port) {
-    return listen(http.createServer(app), port, 'http');
+    return listen(http.createServer(app), port, 'http', config.httpAddress === '*' ? undefined : config.httpAddress);
 }
 
 // The certificate comes from the certificate service, which also replaces it while the server runs.

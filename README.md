@@ -83,6 +83,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_SECRET` | a random one | Key used to sign login tokens. Without it (or with `Test`, the default of older versions) a new key is made at every start, so everybody signs in again after a restart |
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
+| `FREYA_HTTP_ADDRESS` | `127.0.0.1` | The address plain HTTP listens on: only this machine unless set. `*` is every address (also in a container whose port is published). Passwords and tokens travel unencrypted over plain HTTP: use HTTPS for access over a network |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
 | `FREYA_HTTPS_CERT_SOURCE` | `letsencrypt` | Where the certificate comes from: `letsencrypt` or `custom` |
 | `FREYA_HTTPS_DOMAINS` | – | `letsencrypt`: the public names of this server, comma separated. Required |

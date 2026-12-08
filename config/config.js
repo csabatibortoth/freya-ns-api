@@ -37,6 +37,9 @@ module.exports = Object.freeze({
     httpsServerPort: Number(env.FREYA_HTTPS_PORT) || 45452,
     httpEnabled: bool(env.FREYA_HTTP_ENABLED, true),
     httpsEnabled: bool(env.FREYA_HTTPS_ENABLED, false),
+    // AES-103: plain HTTP carries passwords and tokens, so only this machine reaches it unless an address is set.
+    // "*" is every address. HTTPS listens on every address.
+    httpAddress: (env.FREYA_HTTP_ADDRESS || '').trim() || '127.0.0.1',
     // Where the certificate of HTTPS comes from. letsencrypt: requested and renewed by the server itself.
     // custom: a private key and a certificate from anywhere else, in the two files below.
     httpsCertSource: (env.FREYA_HTTPS_CERT_SOURCE || 'letsencrypt').trim().toLowerCase(),
