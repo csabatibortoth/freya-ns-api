@@ -31,19 +31,21 @@ async function findRecord(zoneId, recordId) {
 
 // A CNAME record must be the only record of its name, and the name of a zone always has a SOA record.
 // Names are fully qualified, so this holds across the zones and the standalone records.
-async function assertPlacement(record) {
+// planned: { records, zones } that a dry run would have added by now
+async function assertPlacement(record, planned) {
     const others = { name: record.name, _id: { $ne: record._id } };
+    const there = planned?.records.filter((other) => other.name === record.name && other.id !== record.id) ?? [];
 
     if (record.type !== 'CNAME') {
-        if (await Record.exists({ ...others, type: 'CNAME' })) {
+        if (there.some((other) => other.type === 'CNAME') || (await Record.exists({ ...others, type: 'CNAME' }))) {
             throw new HttpError(409, `${record.name} is a CNAME, and cannot have other records`);
         }
         return;
     }
-    if (await Zone.exists({ name: record.name })) {
+    if (planned?.zones.has(record.name) || (await Zone.exists({ name: record.name }))) {
         throw dnsData.invalid({ name: 'A CNAME record cannot be placed at the name of a zone' });
     }
-    if (await Record.exists(others)) {
+    if (there.length || (await Record.exists(others))) {
         throw new HttpError(409, `${record.name} already has records, and cannot be a CNAME as well`);
     }
 }
@@ -78,9 +80,10 @@ async function getRecord(zoneId, recordId) {
 }
 
 // data: { name, type, data, ttl?, active? }
-async function createRecord(zoneId, data, actor) {
+// options: { dryRun, zone (one that a dry run would have created), planned }
+async function createRecord(zoneId, data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active']);
-    const zone = await loadZone(zoneId);
+    const zone = options.zone ?? (await loadZone(zoneId));
     zoneService.assertWritable(zone);
 
     const type = dnsData.parseType(data.type);
@@ -93,7 +96,11 @@ async function createRecord(zoneId, data, actor) {
     });
     if (data.active !== undefined) record.active = dnsData.parseActive(data.active);
 
-    await assertPlacement(record);
+    await assertPlacement(record, options.planned);
+    if (options.dryRun) {
+        await record.validate();
+        return record;
+    }
     await save(record);
     if (zone) await zoneService.bumpSerial(zone._id);
     logService.addInfoLogBasicInfoEntry('DNS record created: ', describe(record), ' by ', actor?.username);
@@ -101,15 +108,15 @@ async function createRecord(zoneId, data, actor) {
 }
 
 // data: { name?, data?, ttl?, active? } - the fields of data that are left out keep their value.
-async function updateRecord(zoneId, recordId, data, actor) {
+async function updateRecord(zoneId, recordId, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'type' in data) {
         throw new HttpError(400, 'The type of a record cannot be changed; delete it and create a new one');
     }
     dnsData.assertOnly(data, ['name', 'data', 'ttl', 'active']);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
-    const record = await findRecord(zoneId, recordId);
-    const zone = await loadZone(zoneId);
+    const record = options.doc ?? (await findRecord(zoneId, recordId));
+    const zone = options.zone ?? (await loadZone(zoneId));
     zoneService.assertWritable(zone);
 
     if (data.name !== undefined) record.name = parseName(data.name, zone);
@@ -120,7 +127,11 @@ async function updateRecord(zoneId, recordId, data, actor) {
         record.data = dnsData.parseRecordData(record.type, { ...record.data, ...data.data });
     }
 
-    if (record.isModified('name')) await assertPlacement(record);
+    if (record.isModified('name')) await assertPlacement(record, options.planned);
+    if (options.dryRun) {
+        await record.validate();
+        return record;
+    }
     await save(record);
     if (zone) await zoneService.bumpSerial(zone._id);
     logService.addInfoLogBasicInfoEntry('DNS record updated: ', describe(record), ' by ', actor?.username);

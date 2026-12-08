@@ -1,5 +1,7 @@
 // Moves the configuration of a system to another one: everything is exported as one JSON document,
 // which the import of another system reads. The monitoring data is not part of it.
+const { isDeepStrictEqual } = require('util');
+
 const config = require('../../config/config');
 const BlockList = require('../../model/mongoDB/blockListModel');
 const BlockRule = require('../../model/mongoDB/blockRuleModel');
@@ -132,11 +134,20 @@ function requireObject(item) {
     if (!dnsData.isObject(item)) throw new HttpError(400, 'must be an object');
 }
 
+// With dryRun (AES-5) every check of a real import runs and nothing is written. What would have been added by then is
+// kept in `planned`, so that the items of the same document meet each other as they would for real.
 class Import {
-    constructor(existing, actor) {
+    constructor(existing, actor, dryRun) {
         this.overwrite = existing === 'overwrite';
         this.actor = actor;
-        this.report = { existing, errors: [] };
+        this.dryRun = dryRun;
+        this.report = { existing, ...(dryRun ? { dryRun: true } : {}), errors: [] };
+        // zones: name -> document; records, lists, rules, users: documents; admins: the counted admins as they would be
+        this.planned = { zones: new Map(), records: [], lists: [], rules: [], users: [], admins: null };
+    }
+
+    options(extra = {}) {
+        return { dryRun: this.dryRun, planned: this.dryRun ? this.planned : undefined, ...extra };
     }
 
     // Imports every item of a section with `importItem`, which answers "created", "updated" or
@@ -162,7 +173,8 @@ class Import {
         const name = dnsData.parseZoneName(item.name);
         const fields = pick(item, ['soa', 'ttl', 'active']);
 
-        let zone = await Zone.findOne({ name });
+        const planned = this.planned.zones.get(name);
+        let zone = planned ?? (await Zone.findOne({ name }));
         let outcome = 'skipped';
         // a copy of the zone of another name server (AES-28) comes by zone transfer from there: the import leaves it,
         // with its records, and says so
@@ -171,10 +183,12 @@ class Import {
             return 'skipped';
         }
         if (!zone) {
-            zone = await zoneService.findZone((await zoneService.createZone({ name, ...fields }, this.actor)).id);
+            const created = await zoneService.createZone({ name, ...fields }, this.actor, this.options());
+            zone = this.dryRun ? created : await zoneService.findZone(created.id);
+            if (this.dryRun) this.planned.zones.set(name, zone);
             outcome = 'created';
         } else if (this.overwrite) {
-            await zoneService.updateZone(zone.id, fields, this.actor);
+            await zoneService.updateZone(zone.id, fields, this.actor, this.options(this.dryRun ? { doc: zone } : {}));
             outcome = 'updated';
         }
 
@@ -183,7 +197,7 @@ class Import {
         await this.records(item.records, zone);
         // Adding the records raised the serial. A zone that was moved here as a whole is the same
         // zone as it was, so it keeps the serial it was exported with.
-        if (outcome === 'created') {
+        if (outcome === 'created' && !this.dryRun) {
             await Zone.updateOne({ _id: zone._id }, { 'soa.serial': zone.soa.serial }, { timestamps: false });
         }
         return outcome;
@@ -203,13 +217,17 @@ class Import {
         const data = dnsData.parseRecordData(type, item.data);
 
         // A record is the same one when its name, type and data are the same; the rest can be overwritten.
-        const found = await Record.findOne({ zone: zone ? zone._id : null, name, type, data });
+        const inZone = this.dryRun && zone ? { zone } : {};
+        const found =
+            this.planned.records.find((record) => String(record.zone) === String(zone ? zone._id : null) && record.name === name && record.type === type && isDeepStrictEqual(record.data, data)) ??
+            (await Record.findOne({ zone: zone ? zone._id : null, name, type, data }));
         if (!found) {
-            await recordService.createRecord(zoneId, { name, type, data, ...pick(item, ['ttl', 'active']) }, this.actor);
+            const created = await recordService.createRecord(zoneId, { name, type, data, ...pick(item, ['ttl', 'active']) }, this.actor, this.options(inZone));
+            if (this.dryRun) this.planned.records.push(created);
             return 'created';
         }
         if (!this.overwrite) return 'skipped';
-        await recordService.updateRecord(zoneId, found.id, { ttl: item.ttl ?? null, active: item.active ?? true }, this.actor);
+        await recordService.updateRecord(zoneId, found.id, { ttl: item.ttl ?? null, active: item.active ?? true }, this.actor, this.options(this.dryRun ? { ...inZone, doc: found } : {}));
         return 'updated';
     }
 
@@ -221,13 +239,14 @@ class Import {
             // Not a URL: creating the list reports it.
         }
 
-        const found = await BlockList.findOne({ url });
+        const found = this.planned.lists.find((list) => list.url === url) ?? (await BlockList.findOne({ url }));
         if (!found) {
-            await blockListService.createList(pick(item, ['name', 'url', 'description', 'active']), this.actor);
+            const created = await blockListService.createList(pick(item, ['name', 'url', 'description', 'active']), this.actor, this.options());
+            if (this.dryRun) this.planned.lists.push(created);
             return 'created';
         }
         if (!this.overwrite) return 'skipped';
-        await blockListService.updateList(found.id, pick(item, ['name', 'description', 'active']), this.actor);
+        await blockListService.updateList(found.id, pick(item, ['name', 'description', 'active']), this.actor, this.options(this.dryRun ? { doc: found } : {}));
         return 'updated';
     }
 
@@ -235,13 +254,14 @@ class Import {
         const domain = dnsData.parseDomainName(item.domain, { field: 'domain' });
         const fields = pick(item, ['action', 'includeSubdomains', 'comment', 'active']);
 
-        const found = await BlockRule.findOne({ domain });
+        const found = this.planned.rules.find((rule) => rule.domain === domain) ?? (await BlockRule.findOne({ domain }));
         if (!found) {
-            await blockRuleService.createRule({ domain, ...fields }, this.actor);
+            const created = await blockRuleService.createRule({ domain, ...fields }, this.actor, this.options());
+            if (this.dryRun) this.planned.rules.push(created);
             return 'created';
         }
         if (!this.overwrite) return 'skipped';
-        await blockRuleService.updateRule(found.id, fields, this.actor);
+        await blockRuleService.updateRule(found.id, fields, this.actor, this.options(this.dryRun ? { doc: found } : {}));
         return 'updated';
     }
 
@@ -254,7 +274,7 @@ class Import {
         }
         try {
             requireObject(settings);
-            await blockingService.updateSettings(pick(settings, ['enabled', 'mode']), this.actor);
+            await blockingService.updateSettings(pick(settings, ['enabled', 'mode']), this.actor, this.options());
             this.report.blockSettings = 'updated';
         } catch (err) {
             const described = describeError(err);
@@ -276,11 +296,13 @@ class Import {
         if (Array.isArray(item.zones)) {
             const wanted = item.zones.filter((grant) => typeof grant?.zone === 'string' && ['read', 'edit'].includes(grant.rights));
             const ids = new Map((await Zone.find({ name: { $in: wanted.map((grant) => grant.zone) } }).select('name').lean()).map((zone) => [zone.name, zone._id]));
+            for (const [name, zone] of this.planned.zones) ids.set(name, zone._id);
             fields.zones = wanted.filter((grant) => ids.has(grant.zone)).map((grant) => ({ zone: ids.get(grant.zone), rights: grant.rights }));
         }
         const adminGuard = require('../userService/adminGuard');
 
-        const found = typeof username === 'string' ? await User.findOne({ username }) : null;
+        const found = typeof username === 'string' ? this.planned.users.find((user) => user.username === username) ?? (await User.findOne({ username })) : null;
+        if (this.dryRun) return this.planUser(found, { username, ...fields }, adminGuard);
         if (!found) {
             const created = await User.create({ username, ...fields });
             if (adminGuard.isEffectiveAdmin(created)) await adminGuard.addAdmin(created._id); // counted last (AES-21)
@@ -300,17 +322,41 @@ class Import {
         logService.addSecurityLogInfoEntry('User overwritten by import: ', username, ' by ', this.actor?.username);
         return 'updated';
     }
+
+    // What user() would do, with the checks that the database and the last-admin guard make when it writes
+    async planUser(found, { username, ...fields }, adminGuard) {
+        if (found && (!this.overwrite || found.id === this.actor?.id)) return 'skipped';
+        const user = found ?? new User({ username, ...fields });
+        if (found) user.set(fields);
+        await user.validate();
+        const taken = this.planned.users.some((other) => other.id !== user.id && other.email === user.email) || (await User.exists({ email: user.email, _id: { $ne: user._id } }));
+        if (taken) throw new HttpError(409, 'Already in use: email');
+        this.planned.admins ??= new Set(await adminGuard.counted());
+        const { admins } = this.planned;
+        if (found && !adminGuard.isEffectiveAdmin(user) && admins.has(user.id)) {
+            if (admins.size === 1) throw new HttpError(409, 'The last admin can not be removed, demoted or deactivated');
+            admins.delete(user.id);
+        }
+        if (adminGuard.isEffectiveAdmin(user)) admins.add(user.id);
+        if (!found) this.planned.users.push(user);
+        return found ? 'updated' : 'created';
+    }
 }
 
 // Imports an export. What is not there yet is created; what is there already is kept, or with
 // query.existing = "overwrite" updated from the export. Nothing is ever deleted.
 // The import is not all-or-nothing: an item that is refused is reported, and the others are imported.
+// query.dryRun = "true": the same report, and nothing is written (AES-5).
 async function importData(document, query = {}, actor) {
     const data = assertDocument(document);
     const existing = query.existing ?? 'skip';
     if (!EXISTING.includes(existing)) throw new HttpError(400, `existing must be one of: ${EXISTING.join(', ')}`);
 
-    const run = new Import(existing, actor);
+    const dryRun = query.dryRun ?? 'false';
+    // anything else is refused: a mistyped value must not import for real
+    if (!['true', 'false'].includes(dryRun)) throw new HttpError(400, 'dryRun must be true or false');
+
+    const run = new Import(existing, actor, dryRun === 'true');
     if (data.zones) await run.section('zones', data.zones, (item) => item.name, (item) => run.zone(item));
     if (data.records) await run.records(data.records);
     if (data.blocking) {
@@ -320,7 +366,7 @@ async function importData(document, query = {}, actor) {
     }
     if (data.users) await run.section('users', data.users, (item) => item.username, (item) => run.user(item));
 
-    logService.addSecurityLogInfoEntry('Import (existing: ', existing, ') by ', actor?.username);
+    logService.addSecurityLogInfoEntry(run.dryRun ? 'Import dry run (existing: ' : 'Import (existing: ', existing, ') by ', actor?.username);
     return run.report;
 }
 

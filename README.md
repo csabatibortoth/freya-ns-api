@@ -1049,7 +1049,7 @@ when the token also has `users:export`.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/backup/export` | Everything as one JSON document |
-| POST | `/backup/import` | Read such a document into this system |
+| POST | `/backup/import` | Read such a document into this system. With `?dryRun=true`: the same report, with `"dryRun": true`, and nothing is written (since 2.15.0; an older server ignores it and imports, so check the version first) |
 
 ```
 curl -H "Authorization: Bearer <token>" \

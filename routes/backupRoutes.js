@@ -27,7 +27,13 @@ router.get('/export', audited('backup.export', { kind: 'backup' }), exporter, as
 });
 
 // An export is larger than the other requests, so app.js leaves its body to be read here: after the role is checked.
-router.post('/import', audited('backup.import', { kind: 'backup' }), adminOnly, express.json({ limit: `${config.importMaxSizeMb}mb` }), async (req, res) => {
+// A dry run changes nothing and is audited under its own name
+const asImport = audited('backup.import', { kind: 'backup' });
+const asPreview = audited('backup.preview', { kind: 'backup' });
+const auditImport = (req, res, next) => (req.query.dryRun === 'true' ? asPreview : asImport)(req, res, next);
+auditImport.auditAction = asImport.auditAction; // the mark the route inventory test looks for
+
+router.post('/import', auditImport, adminOnly, express.json({ limit: `${config.importMaxSizeMb}mb` }), async (req, res) => {
     res.json(await backupService.importData(req.body, req.query, req.user));
 });
 

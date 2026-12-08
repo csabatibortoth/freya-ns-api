@@ -216,7 +216,7 @@ async function listEntries(id, query = {}) {
 }
 
 // data: { name, url, description?, active? } - the list is downloaded in the background right away.
-async function createList(data, actor) {
+async function createList(data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'url', 'description', 'active']);
 
     const list = new BlockList({
@@ -226,6 +226,10 @@ async function createList(data, actor) {
     if (data.description !== undefined) list.description = parseText(data.description, 'description', { max: 500 });
     if (data.active !== undefined) list.active = dnsData.parseActive(data.active);
 
+    if (options.dryRun) {
+        await list.validate();
+        return list;
+    }
     await list.save();
     logService.addInfoLogBasicInfoEntry('Block list created: ', list.name, ' (', addressForLog(list.url), ') by ', actor?.username);
     refreshInBackground(list.id);
@@ -233,11 +237,11 @@ async function createList(data, actor) {
 }
 
 // data: { name?, url?, description?, active? } - a new url is downloaded in the background right away.
-async function updateList(id, data, actor) {
+async function updateList(id, data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'url', 'description', 'active']);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
-    const list = await findList(id);
+    const list = options.doc ?? (await findList(id));
     if (data.name !== undefined) list.name = parseText(data.name, 'name', { max: 100, required: true });
     if (data.url !== undefined) list.url = parseUrl(data.url);
     if (data.description !== undefined) list.description = parseText(data.description, 'description', { max: 500 });
@@ -245,6 +249,10 @@ async function updateList(id, data, actor) {
 
     const urlChanged = list.isModified('url');
     if (urlChanged) list.status = 'pending';
+    if (options.dryRun) {
+        await list.validate();
+        return list;
+    }
     await list.save();
     logService.addInfoLogBasicInfoEntry('Block list updated: ', list.name, ' by ', actor?.username);
     if (urlChanged) refreshInBackground(list.id);

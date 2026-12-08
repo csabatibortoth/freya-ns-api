@@ -1296,6 +1296,7 @@ const paths = {
                     { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' },
                     'What happens to what is there already: it is kept as it is, or updated from the export'
                 ),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'Every check, the same report (with `dryRun: true`), and nothing is written'),
             ],
             requestBody: body(ref('Export')),
             responses: responses({ 200: ok('What was done', ref('ImportReport')) }, 400, 403),

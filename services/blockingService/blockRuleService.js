@@ -74,25 +74,33 @@ async function getRule(id) {
 }
 
 // data: { domain, action, includeSubdomains?, comment?, active? }
-async function createRule(data, actor) {
+async function createRule(data, actor, options = {}) {
     dnsData.assertOnly(data, FIELDS);
 
     const rule = new BlockRule();
     // Both are required: an undefined value is reported by its parser.
     assign(rule, { ...data, domain: data.domain ?? null, action: data.action ?? null });
 
+    if (options.dryRun) {
+        await rule.validate();
+        return rule;
+    }
     await save(rule);
     logService.addInfoLogBasicInfoEntry('Block rule created: ', describe(rule), ' by ', actor?.username);
     return rule.toJSON();
 }
 
 // data: { domain?, action?, includeSubdomains?, comment?, active? }
-async function updateRule(id, data, actor) {
+async function updateRule(id, data, actor, options = {}) {
     dnsData.assertOnly(data, FIELDS);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
-    const rule = await findRule(id);
+    const rule = options.doc ?? (await findRule(id));
     assign(rule, data);
+    if (options.dryRun) {
+        await rule.validate();
+        return rule;
+    }
 
     await save(rule);
     logService.addInfoLogBasicInfoEntry('Block rule updated: ', describe(rule), ' by ', actor?.username);
