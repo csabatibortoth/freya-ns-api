@@ -13,6 +13,11 @@ router.get('/', adminOnly, (req, res) => {
     res.json(certificateService.status());
 });
 
+// The CAA records of the names of the certificate: what holds, and what would restrict them. Writes no record.
+router.get('/caa', adminOnly, async (req, res) => {
+    res.json(await certificateService.caaStatus());
+});
+
 router.put('/', audited('certificate.update', { kind: 'certificate' }), adminOnly, async (req, res) => {
     res.json(await certificateService.upload(req.body, req.user));
 });

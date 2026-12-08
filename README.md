@@ -323,6 +323,20 @@ test runs at a time; the result is remembered as `lastTest` in the certificate
 status. A directory that you configured on purpose (not `production`) is used
 as it is.
 
+### CAA records
+
+A CAA record says which authority may issue certificates for a name (RFC 8659). `GET /certificate/caa` tells for every
+name of the certificate what holds now, and for a name that is still open the record that restricts it to Let's Encrypt
+and to the account of this server (`accounturi`, RFC 8657; with `validationmethods=dns-01` when the challenge is
+`dns-01`). Nothing is added by itself. It is about the names of the certificate only, never a whole zone.
+
+With `accounturi`:
+
+- the test against the staging authority is refused for that name (it uses a new account every time);
+- a new account (the ACME folder lost, or another server) cannot renew until the record is changed.
+
+The same answer says `blocked` when an existing record would stop the renewal.
+
 ### Custom certificate
 
 A certificate from anywhere else: your own certificate authority, a commercial

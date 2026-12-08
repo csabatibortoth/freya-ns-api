@@ -1338,6 +1338,18 @@ const paths = {
             },
         },
     },
+    '/certificate/caa': {
+        get: {
+            tags: ['Certificate'],
+            summary: 'The CAA records of the names of the certificate',
+            description:
+                'Requires the `admin` role. For every name of the certificate: `state` is `outside` (no zone of this server holds it), `open` (any authority may issue), ' +
+                "`restricted` (only Let's Encrypt, and this server may), `shared` (others may too), `blocked` (this server could not renew) or `cname`. For an open name `record` " +
+                'is the record that restricts it to the account of this server, and `anyAccount` the one that allows every account of Let\'s Encrypt. Nothing is written: add ' +
+                'the record with the records of the zone. `available` is false, with a `reason`, unless the certificate comes from the production directory of Let\'s Encrypt.',
+            responses: responses({ 200: ok('`{ available, reason, accountUri, items: [{ domain, name, zone, state, existing, record, anyAccount }] }`', { type: 'object' }) }, 403),
+        },
+    },
     '/certificate/test': {
         post: {
             tags: ['Certificate'],

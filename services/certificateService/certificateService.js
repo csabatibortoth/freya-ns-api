@@ -154,6 +154,7 @@ function acmeFiles() {
     const folder = path.join(resolve(config.acmeFolder), new URL(acmeDirectoryUrl()).host.replace(/[^a-z0-9.-]/gi, '_'));
     return {
         account: path.join(folder, 'account.key'),
+        accountUrl: path.join(folder, 'account.url'), // not secret: the address of the account, for CAA records
         key: path.join(folder, 'server.key'),
         cert: path.join(folder, 'server.crt'),
     };
@@ -188,7 +189,7 @@ function startChallengeServer(tokens) {
 // `accountFile: null` uses an account that exists for this order only: the authority remembers which names an account
 // has proven and does not ask again for them, so an account that is used twice would skip the very challenge that a test
 // is meant to try.
-async function placeOrder({ directoryUrl, accountFile, onStep = () => {} }) {
+async function placeOrder({ directoryUrl, accountFile, onStep = () => {}, onAccount = async () => {} }) {
     const acme = require('acme-client');
     const domains = acmeDomains();
 
@@ -256,13 +257,25 @@ async function placeOrder({ directoryUrl, accountFile, onStep = () => {} }) {
         onStep(left.length ? 'challenge records left behind' : 'challenge records cleaned up', left.join('; '));
     }
     onStep('authority validated the names', domains.join(', '));
+    await onAccount(client);
     return { key, cert };
 }
 
 async function obtain() {
     const domains = acmeDomains();
     const files = acmeFiles();
-    const { key, cert } = await placeOrder({ directoryUrl: acmeDirectoryUrl(), accountFile: files.account });
+    const { key, cert } = await placeOrder({
+        directoryUrl: acmeDirectoryUrl(),
+        accountFile: files.account,
+        // a certificate that was issued is not lost because this note could not be written
+        onAccount: async (client) => {
+            try {
+                await writeFile(files.accountUrl, client.getAccountUrl(), 0o600);
+            } catch (err) {
+                logService.addErrorLogErrorEntry('The address of the ACME account could not be noted: ', err.message);
+            }
+        },
+    });
 
     await writePair(files.key, files.cert, key, cert);
     logService.addInfoLogBasicInfoEntry('Certificate issued for ', domains.join(', '), ' by ', acmeDirectoryUrl());
@@ -460,6 +473,50 @@ function status() {
     };
 }
 
+// The address of the account of the real certificate: noted at an order, else asked for with the key that is there (an
+// account is never made here). null when it can not be known.
+async function accountUri() {
+    const files = acmeFiles();
+    const noted = await fs.promises.readFile(files.accountUrl, 'utf8').catch(() => null);
+    if (noted?.trim()) return noted.trim();
+    const accountKey = await fs.promises.readFile(files.account).catch(() => null);
+    if (!accountKey) return null;
+    try {
+        const acme = require('acme-client');
+        const client = new acme.Client({ directoryUrl: acmeDirectoryUrl(), accountKey });
+        await client.createAccount({ onlyReturnExisting: true, termsOfServiceAgreed: true });
+        const url = client.getAccountUrl();
+        await writeFile(files.accountUrl, url, 0o600);
+        return url;
+    } catch (err) {
+        logService.addErrorLogErrorEntry('The address of the ACME account is not known: ', err.message);
+        return null;
+    }
+}
+
+// The CAA records of the names of the certificate (AES-3). Only for the production directory of Let's Encrypt: the
+// account of another one would shut out the real authority.
+async function caaStatus() {
+    const reason =
+        source !== 'letsencrypt' ? "The certificate does not come from Let's Encrypt"
+        : config.acmeDirectory !== 'production' ? "Only for certificates of Let's Encrypt itself (the production directory)"
+        : !config.httpsDomains.length ? 'No names are configured for the certificate'
+        : null;
+    if (reason) return { available: false, reason, accountUri: null, items: [] };
+
+    const caa = require('./caa');
+    const Zone = require('../../model/mongoDB/zoneModel');
+    const Record = require('../../model/mongoDB/recordModel');
+    const domains = config.httpsDomains;
+    const names = [...new Set(domains.flatMap((domain) => caa.suffixes(domain.replace(/^\*\./, ''))))];
+    const zones = await Zone.find({ name: { $in: names }, active: true }).select('_id name').lean();
+    const records = await Record.find({
+        zone: { $in: zones.map((zone) => zone._id) }, name: { $in: names }, type: { $in: ['CAA', 'CNAME'] }, active: true, transient: { $ne: true },
+    }).select('zone name type data').lean();
+    const uri = await accountUri();
+    return { available: true, reason: null, accountUri: uri, items: caa.evaluate({ domains, zones, records, accountUri: uri, challenge: config.acmeChallenge }) };
+}
+
 function requireHttps() {
     if (!config.httpsEnabled || !active) throw new HttpError(409, 'HTTPS is not enabled: set FREYA_HTTPS_ENABLED=true');
 }
@@ -499,6 +556,7 @@ async function renewNow(user) {
 }
 
 module.exports = {
+    caaStatus,
     load,
     attach,
     renew,
