@@ -36,7 +36,7 @@ test.after(async () => {
 });
 
 const call = async (method, url, { token, headers = {}, body } = {}) => {
-    const res = await fetch(`${base}${url}`, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
+    const res = await fetch(`${base}${url}`, { method, headers: { 'x-forwarded-proto': 'https', ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { 'content-type': 'application/json' } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
     return { status: res.status, body: await res.json().catch(() => null) };
 };
 const value = (letter) => letter.repeat(43);
@@ -91,6 +91,8 @@ test('over plain HTTP an update is refused', async (t) => {
     if (!up) return t.skip('no MongoDB');
     const account = (await call('POST', '/acme-dns/register', { token: admin, body: {} })).body;
     assert.equal((await update(account, value('a'), { proto: 'http' })).status, 403);
+    const made = await call('POST', '/acme-dns/register', { token: admin, body: {}, headers: { 'x-forwarded-proto': 'http' } });
+    assert.deepEqual([made.status, made.body.password], [403, undefined], 'no key in an unencrypted answer');
     assert.equal(await served(account.fulldomain), '');
 });
 

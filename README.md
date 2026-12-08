@@ -84,7 +84,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
 | `FREYA_ACMEDNS_ZONE` | – | The zone of the [acme-dns endpoint](#acme-dns-endpoint-for-other-servers-and-tools); empty: off |
-| `FREYA_ACMEDNS_ALLOW_HTTP` | `false` | Accept updates of the acme-dns endpoint over plain HTTP: the key then travels unencrypted. Behind a proxy that ends TLS, set `FREYA_TRUSTED_PROXIES` instead |
+| `FREYA_ACMEDNS_ALLOW_HTTP` | `false` | Accept registrations and updates of the acme-dns endpoint over plain HTTP: the key then travels unencrypted. Behind a proxy that ends TLS, set `FREYA_TRUSTED_PROXIES` instead |
 | `FREYA_HTTP_ADDRESS` | `127.0.0.1` | The address plain HTTP listens on: only this machine unless set. `*` is every address (also in a container whose port is published). Passwords and tokens travel unencrypted over plain HTTP: use HTTPS for access over a network |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
 | `FREYA_HTTPS_CERT_SOURCE` | `letsencrypt` | Where the certificate comes from: `letsencrypt` or `custom` |
@@ -345,8 +345,8 @@ The same answer says `blocked` when an existing record would stop the renewal.
 Other programs (certbot, lego, acme.sh, Caddy, Traefik) can prove a name for Let's Encrypt through a zone of this
 server, with an API compatible with [acme-dns](https://github.com/joohoi/acme-dns). It is off until
 `FREYA_ACMEDNS_ZONE` names the zone (or a name inside a zone) the proofs live in, e.g. `auth.example.com`, delegated to
-this server. The address of the endpoint is `https://<this server>:45452/api/acme-dns`. Updates over plain HTTP are
-refused, because the key is in the request (see `FREYA_ACMEDNS_ALLOW_HTTP`).
+this server. The address of the endpoint is `https://<this server>:45452/api/acme-dns`. Registering and updating over plain HTTP are
+refused, because the key is in the answer and in the request (see `FREYA_ACMEDNS_ALLOW_HTTP`).
 
 1. An admin makes a credential: `POST /api/acme-dns/register` with `{ "label": "web server", "allowfrom": ["192.168.1.0/24"] }`
    (both optional). The answer has `username`, `password` (shown only this once), `subdomain` and `fulldomain`. Unlike
