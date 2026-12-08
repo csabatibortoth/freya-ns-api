@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.15.0. It is the administrative
+Management API for the Freya DNS server, version 2.15.1. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1278,6 +1278,10 @@ download that fails is written to the error log.
 | `model/mongoDB/` | Database connection and data models |
 
 ## Release notes
+
+### 2.15.1
+
+- njord-ns-server 2.7.0, which no longer brings `bunyan` and the old `mv`, `rimraf` and `glob` with it (`npm audit` advisories, AES-107). No change of the API.
 
 ### 2.15.0
 
