@@ -19,8 +19,9 @@ jobs:
       mongo:
         # pinned by digest (AES-77): mongo 8.3.17, the multi-platform index the local tests run against; to update, take the new digest of mongo:8
         image: mongo:8@sha256:747773029b84309981a3624a1af64ffc8c4d792283cc0834f26fe01fc6d28b34
-        # throwaway test data in memory: the CI disk is too slow for synced writes
-        options: --tmpfs /data/db
+        # throwaway test data in memory: the CI disk is too slow for synced writes. Every test file has a database of its
+        # own: with the default limit of 1024 open files MongoDB stops ("Too many open files")
+        options: --tmpfs /data/db --ulimit nofile=64000:64000
     env:
       FREYA_TEST_MONGO: mongodb://mongo:27017
     steps:
