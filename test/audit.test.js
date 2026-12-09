@@ -116,7 +116,7 @@ test('route inventory: every route that changes something is audited, and checks
         assert.ok(route.audit >= 0, `${route.method} ${route.path} has no audit`);
         assert.ok(route.authorize > route.audit, `${route.method} ${route.path} must check the role after the audit event`);
     }
-    const exportRoute = routes.find((route) => route.method === 'GET' && route.path.endsWith('/export'));
+    const exportRoute = routes.find((route) => route.method === 'GET' && route.path.endsWith('/export') && !route.path.includes(':zoneId'));
     assert.ok(exportRoute.audit >= 0, 'the export (password hashes) is audited');
 });
 

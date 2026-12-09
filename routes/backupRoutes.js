@@ -20,6 +20,10 @@ router.get('/export', audited('backup.export', { kind: 'backup' }), exporter, as
     if (req.user.token && backupService.parseInclude(req.query.include).includes('users') && !req.user.token.scopes.includes('users:export')) {
         throw new HttpError(403, 'This token may not export the users: it needs the scope users:export');
     }
+    // the signing keys of the zones, even encrypted, are for an admin who asks: not for a token
+    if (req.user.token && backupService.parseInclude(req.query.include).includes('dnssec')) {
+        throw new HttpError(403, 'An API token may not export the DNSSEC keys');
+    }
     const document = await backupService.exportData(req.query, req.user);
     const day = document.exportedAt.toISOString().slice(0, 10);
     // Saved as a file by a browser, and still plain JSON for every other client.

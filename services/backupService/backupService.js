@@ -21,7 +21,8 @@ const logService = require('../logService/logService');
 const FORMAT = 'freya-ns-api-export';
 const FORMAT_VERSION = 1;
 // zones: the zones with their records. records: the standalone records. users: with their password hashes.
-const SECTIONS = ['zones', 'records', 'blocking', 'users'];
+// dnssec: the (encrypted) DNSSEC keys of the zones: only when asked for, like the users.
+const SECTIONS = ['zones', 'records', 'blocking', 'users', 'dnssec'];
 const DEFAULT_SECTIONS = ['zones', 'records', 'blocking'];
 const EXISTING = ['skip', 'overwrite'];
 const MAX_ERRORS = 100;
@@ -93,6 +94,7 @@ async function exportData(query = {}, actor) {
     if (sections.includes('records')) data.records = (await Record.find({ zone: null, transient: { $ne: true } }).sort({ name: 1, type: 1, _id: 1 }).lean()).map(exportRecord);
     if (sections.includes('blocking')) data.blocking = await exportBlocking();
     if (sections.includes('users')) data.users = await exportUsers();
+    if (sections.includes('dnssec')) data.dnssec = await require('../dnsService/dnssecService').exportKeys();
 
     logService.addSecurityLogInfoEntry('Export of ', sections.join(', '), ' by ', actor?.username);
     return { format: FORMAT, formatVersion: FORMAT_VERSION, version: config.version, exportedAt: new Date(), data };
@@ -110,7 +112,7 @@ function assertDocument(document) {
     const { data } = document;
     if (!dnsData.isObject(data)) throw invalidDocument('data must be an object');
 
-    const lists = { zones: data.zones, records: data.records, users: data.users };
+    const lists = { zones: data.zones, records: data.records, users: data.users, dnssec: data.dnssec };
     if (data.blocking !== undefined) {
         if (!dnsData.isObject(data.blocking)) throw invalidDocument('data.blocking must be an object');
         lists['blocking.lists'] = data.blocking.lists;
@@ -167,6 +169,18 @@ class Import {
                 }
             }
         }
+    }
+
+    // The signing keys of a zone, as an export with include=dnssec holds them
+    async dnssec(item) {
+        const name = dnsData.parseZoneName(item.zone);
+        const zone = this.planned.zones.get(name) ?? (await Zone.findOne({ name }));
+        if (!zone) throw new HttpError(400, 'The zone is not here: import it before its keys');
+        if (zone.secondary) return 'skipped';
+        const written = await require('../dnsService/dnssecService').restoreKeys(zone, item.keys, { replace: this.overwrite, dryRun: this.dryRun });
+        if (!written) return 'skipped';
+        if (!this.dryRun) logService.addSecurityLogInfoEntry('DNSSEC keys imported for ', name, ' by ', this.actor?.username);
+        return this.overwrite && !this.dryRun ? 'updated' : 'created';
     }
 
     async zone(item) {
@@ -375,6 +389,8 @@ async function importData(document, query = {}, actor) {
         if (data.blocking.rules) await run.section('blockRules', data.blocking.rules, (item) => item.domain, (item) => run.blockRule(item));
     }
     if (data.users) await run.section('users', data.users, (item) => item.username, (item) => run.user(item));
+    // after the zones: the keys go to zones that are there, or planned in a dry run
+    if (data.dnssec) await run.section('dnssec', data.dnssec, (item) => item.zone, (item) => run.dnssec(item));
 
     logService.addSecurityLogInfoEntry(run.dryRun ? 'Import dry run (existing: ' : 'Import (existing: ', existing, ') by ', actor?.username);
     return run.report;
