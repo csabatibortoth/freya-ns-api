@@ -7,6 +7,13 @@
 // and only the records of that zone count (not a record of its own, nor one of an inactive or a parent zone).
 // Names outside every active zone are not looked up: that would be a query to the internet on every check.
 //
+// A and PTR agree (AES-39), only where both zones are on this server (a reverse zone is never looked up elsewhere):
+// - a-no-ptr / ptr-mismatch: the A or AAAA record of this zone has no PTR record at its address in a reverse zone of this
+//   server, or the PTR names another host. The repair is made in the reverse zone, so the message says what to add.
+// - ptr-no-address: a PTR record of this (reverse) zone names a host of a zone of this server that has no A or AAAA record
+//   with that address.
+// The records read for this are capped (CAP per page of zones): a very large zone is checked in part, never slowly.
+//
 // The serial needs no check: every change of a zone or its records through the API raises it (zoneService.bumpSerial).
 // The two exceptions keep it on purpose: a zone created by restoring a backup keeps the serial it was exported with
 // (it is the same zone, moved), and the transient TXT records of an ACME challenge do not raise it.
@@ -14,6 +21,7 @@
 // checkZones answers a whole page of zones with three queries, whatever the number of zones and name servers.
 const Record = require('../../model/mongoDB/recordModel');
 const Zone = require('../../model/mongoDB/zoneModel');
+const reverse = require('./reverse');
 
 const ADDRESS_TYPES = ['A', 'AAAA'];
 const ACTIVE = { active: true, transient: { $ne: true } };
@@ -102,7 +110,87 @@ async function checkZones(zones) {
             }
         }
     }
+    await checkAgreement(zones, result);
     return result;
+}
+
+const CAP = 5000;
+const isReverse = (name) => name.endsWith('.in-addr.arpa') || name.endsWith('.ip6.arpa');
+const addressTypes = { $in: ADDRESS_TYPES };
+
+// the PTR names of addresses -> the reverse zone of this server that holds them
+async function reverseZonesOf(addresses) {
+    const candidates = [...new Set(addresses.flatMap((address) => reverse.candidateZones(address)))];
+    const zones = candidates.length ? await Zone.find({ name: { $in: candidates }, active: true }).select('_id name').lean() : [];
+    const byName = new Map(zones.map((zone) => [zone.name, zone]));
+    return new Map(addresses.map((address) => [address, reverse.candidateZones(address).map((name) => byName.get(name)).find(Boolean)]));
+}
+
+async function checkAgreement(zones, result) {
+    const forward = zones.filter((zone) => !isReverse(zone.name));
+    const reverseZones = zones.filter((zone) => isReverse(zone.name));
+
+    // A / AAAA of the forward zones -> their PTR records
+    if (forward.length) {
+        const addresses = await Record.find({ zone: { $in: forward.map((zone) => zone._id) }, type: addressTypes, ...ACTIVE }).select('zone name type data').limit(CAP).lean();
+        const ips = [...new Set(addresses.map((record) => record.data.target))];
+        const holders = ips.length ? await reverseZonesOf(ips) : new Map();
+        const owners = new Map(ips.map((ip) => [ip, reverse.ptrName(ip)]));
+        const wanted = [...new Set([...holders].filter(([, zone]) => zone).map(([ip]) => owners.get(ip)))];
+        const holderIds = [...new Set([...holders.values()].filter(Boolean).map((zone) => zone._id))];
+        const ptrs = wanted.length ? await Record.find({ zone: { $in: holderIds }, type: 'PTR', name: { $in: wanted }, ...ACTIVE }).select('zone name data').lean() : [];
+        const targets = new Map(); // ptr name -> Set of targets (only of the zone that holds the address)
+        for (const ptr of ptrs) {
+            if (!targets.has(ptr.name)) targets.set(ptr.name, new Set());
+            targets.get(ptr.name).add(ptr.data.target);
+        }
+        for (const record of addresses) {
+            const holder = holders.get(record.data.target);
+            if (!holder) continue;
+            const owner = owners.get(record.data.target);
+            const found = targets.get(owner);
+            const problems = result.get(String(record.zone));
+            if (!found) {
+                problems.push({
+                    code: 'a-no-ptr', severity: 'warning', name: record.name,
+                    message: `${record.name} (${record.data.target}) has no PTR record: add ${owner} PTR ${record.name} in ${holder.name}.`, repair: null,
+                });
+            } else if (!found.has(record.name)) {
+                problems.push({
+                    code: 'ptr-mismatch', severity: 'warning', name: record.name,
+                    message: `The PTR record of ${record.data.target} names ${[...found][0]}, not ${record.name}.`, repair: null,
+                });
+            }
+        }
+    }
+
+    // PTR records of the reverse zones -> the address records of the hosts they name
+    if (reverseZones.length) {
+        const ptrs = await Record.find({ zone: { $in: reverseZones.map((zone) => zone._id) }, type: 'PTR', ...ACTIVE }).select('zone name data').limit(CAP).lean();
+        const hosts = [...new Set(ptrs.map((ptr) => ptr.data.target))];
+        const serving = servingZones(hosts, hosts.length ? await Zone.find({ name: { $in: [...new Set(hosts.flatMap(suffixes))] }, active: true }).select('_id name').lean() : []);
+        const wanted = new Map(); // host -> the PTR names its address records would make
+        if (serving.size) {
+            const records = await Record.find({
+                name: { $in: [...serving.keys()] }, zone: { $in: [...new Set([...serving.values()].map((zone) => zone._id))] }, type: addressTypes, ...ACTIVE,
+            }).select('zone name data').lean();
+            for (const record of records) {
+                if (String(serving.get(record.name)?._id) !== String(record.zone)) continue;
+                if (!wanted.has(record.name)) wanted.set(record.name, new Set());
+                wanted.get(record.name).add(reverse.ptrName(record.data.target));
+            }
+        }
+        for (const ptr of ptrs) {
+            if (!serving.has(ptr.data.target)) continue; // a host outside the zones of this server is not looked up
+            if (!wanted.get(ptr.data.target)?.has(ptr.name)) {
+                const address = reverse.addressOfPtrName(ptr.name);
+                result.get(String(ptr.zone)).push({
+                    code: 'ptr-no-address', severity: 'warning', name: ptr.name,
+                    message: `${ptr.name} names ${ptr.data.target}, which has no A or AAAA record${address ? ` for ${address}` : ' with this address'}.`, repair: null,
+                });
+            }
+        }
+    }
 }
 
 async function checkZone(zone) {

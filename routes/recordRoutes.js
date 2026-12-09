@@ -3,6 +3,7 @@ const express = require('express');
 const { requireCan } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
+const ptrService = require('../services/dnsService/ptrService');
 
 // The standalone records: those that belong to no zone. The records of a zone are in zoneRoutes.js.
 // Signing in is enforced for the whole API in app.js.
@@ -15,7 +16,7 @@ router.get('/', canRead, async (req, res) => {
 });
 
 router.post('/', audited('record.create', { kind: 'record' }), canWrite, async (req, res) => {
-    const record = await recordService.createRecord(null, req.body, req.user);
+    const record = await ptrService.createRecordWithPtr(null, req.body, req.user);
     res.status(201).location(`${req.baseUrl}/${record.id}`).json(record);
 });
 

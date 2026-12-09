@@ -3,6 +3,7 @@ const express = require('express');
 const { requireCan, signedIn } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
+const ptrService = require('../services/dnsService/ptrService');
 const zoneService = require('../services/dnsService/zoneService');
 const zoneChecks = require('../services/dnsService/zoneChecks');
 const dnssecService = require('../services/dnsService/dnssecService');
@@ -26,6 +27,12 @@ router.get('/', signedIn, async (req, res) => {
 
 router.post('/', audited('zone.create', { kind: 'zone' }), requireCan('zone.manage'), async (req, res) => {
     const zone = await zoneService.createZone(req.body, req.user);
+    res.status(201).location(`${req.baseUrl}/${zone.id}`).json(zone);
+});
+
+// A reverse zone from a network, 192.168.1.0/24 -> 1.168.192.in-addr.arpa (AES-39)
+router.post('/reverse', audited('zone.create', { kind: 'zone' }), requireCan('zone.manage'), async (req, res) => {
+    const zone = await zoneService.createReverseZone(req.body, req.user);
     res.status(201).location(`${req.baseUrl}/${zone.id}`).json(zone);
 });
 
@@ -87,7 +94,7 @@ router.get('/:zoneId/records', requireCan('zone.read'), async (req, res) => {
 });
 
 router.post('/:zoneId/records', audited('record.create', { kind: 'record' }), requireCan('zone.edit'), async (req, res) => {
-    const record = await recordService.createRecord(req.params.zoneId, req.body, req.user);
+    const record = await ptrService.createRecordWithPtr(req.params.zoneId, req.body, req.user); // "ptr": true adds the PTR record (AES-39)
     res.status(201).location(`${req.baseUrl}/${record.zone}/records/${record.id}`).json(record);
 });
 

@@ -116,6 +116,15 @@ const recordInput = (name, required) => ({
         data: RECORD_DATA,
         ttl: { ...TTL, nullable: true, description: 'In seconds; `null` for the default' },
         active: { type: 'boolean', default: true },
+        ...(required ? {
+            ptr: {
+                type: 'boolean',
+                description:
+                    'For an A or AAAA record: `true` also creates its PTR record in the most specific active reverse zone of this server. ' +
+                    'The answer then has `ptr`: `{ created: true, record }`, or `{ created: false, reason }` with `no-reverse-zone` (and `zone`, the one to create), ' +
+                    '`exists`, `other-ptr` (the address has a PTR of another name, left as it is), `read-only` or `failed`. The record itself is saved in any case.',
+            },
+        } : {}),
     },
 });
 const ZONE_RECORD_NAME = {
@@ -309,6 +318,20 @@ const schemas = {
         required: ['name', 'soa'],
         properties: {
             name: { type: 'string', description: 'The domain of the zone. Cannot be changed afterwards', example: 'example.com' },
+            soa: { type: 'object', required: ['host'], properties: SOA_PROPERTIES },
+            ttl: { ...TTL, default: 3600 },
+            active: { type: 'boolean', default: true },
+        },
+    },
+    ZoneReverseCreate: {
+        type: 'object',
+        required: ['cidr', 'soa'],
+        properties: {
+            cidr: {
+                type: 'string',
+                description: 'The network. IPv4: /8, /16 or /24 (`192.168.1.0/24` is `1.168.192.in-addr.arpa`); IPv6: a multiple of 4 from /4 to /124 (`2001:db8::/32` is `8.b.d.0.1.0.0.2.ip6.arpa`). No host bits.',
+                example: '192.168.1.0/24',
+            },
             soa: { type: 'object', required: ['host'], properties: SOA_PROPERTIES },
             ttl: { ...TTL, default: 3600 },
             active: { type: 'boolean', default: true },
@@ -952,6 +975,15 @@ const paths = {
             responses: responses({ 201: ok('The created zone', ref('Zone')) }, 400, 403, 409),
         },
     },
+    '/zones/reverse': {
+        post: {
+            tags: ['Zones'],
+            summary: 'Create the reverse zone of a network',
+            description: `${WRITERS} The name is made from the network. A prefix between the label borders (IPv4 /26, IPv6 /33) needs classless delegation (RFC 2317) and answers 400.`,
+            requestBody: body(ref('ZoneReverseCreate')),
+            responses: responses({ 201: ok('The created zone', ref('Zone')) }, 400, 403, 409),
+        },
+    },
     '/zones/{zoneId}': {
         parameters: [ZONE_ID],
         get: {
@@ -979,7 +1011,7 @@ const paths = {
             tags: ['Zones'],
             summary: 'The hygiene checks of a zone',
             description:
-                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up.',
+                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address).',
             responses: responses({
                 200: ok('The problems', {
                     type: 'object',

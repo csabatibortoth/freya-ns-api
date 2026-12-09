@@ -604,7 +604,8 @@ Rules worth knowing:
 | GET | `/zones/:zoneId` | signed in | Read one zone |
 | GET | `/zones/:zoneId/export` | signed in | The zone as a zone file (RFC 1035, as BIND writes it), saved as `<zone>.zone`. A record that is switched off is a comment (since 2.16.0) |
 | POST | `/zones/import` | admin | Read a zone file (the body, as text) as a zone: `?origin=` names the zone for a file without `$ORIGIN`, `?existing=skip\|overwrite`, `?dryRun=true` is the preview. The report is that of `/backup/import`, with `zone`, `readRecords` and `problems` (`[{ line, message, skipped? }]`: what could not be read, or was left out on purpose). Since 2.16.0 |
-| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
+| POST | `/zones/reverse` | admin | Create the reverse zone of a network: `{ cidr, soa: { host, ... }, ttl?, active? }`. `192.168.1.0/24` makes `1.168.192.in-addr.arpa`, `2001:db8::/32` makes `8.b.d.0.1.0.0.2.ip6.arpa`. IPv4 follows the label borders (/8, /16, /24), IPv6 the hex digits (a multiple of 4 from /4 to /124); a network with host bits set, or between the borders (classless delegation, RFC 2317), answers 400 with the reason (since 2.17.0) |
+| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. **A and PTR agree** (since 2.17.0, only where both zones are on this server): `a-no-ptr` (an A or AAAA record whose address has no PTR record in a reverse zone of this server; the message names the PTR to add), `ptr-mismatch` (the PTR of the address names another host) and `ptr-no-address` (a PTR record names a host of a zone of this server that has no A or AAAA record with that address). At most 5000 records are read for this per page of zones. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
 | PATCH | `/zones/:zoneId` | admin | Update `soa`, `ttl` or `active`. The fields of `soa` that are left out keep their value |
 | DELETE | `/zones/:zoneId` | admin | Delete a zone **and all of its records** |
 
@@ -660,7 +661,7 @@ meaning as for `GET /users`.
 | Method | Path | Who | Purpose |
 | --- | --- | --- | --- |
 | GET | `/zones/:zoneId/records` | signed in | List the records of a zone |
-| POST | `/zones/:zoneId/records` | admin | Create a record: `{ name, type, data, ttl?, active? }` |
+| POST | `/zones/:zoneId/records` | admin | Create a record: `{ name, type, data, ttl?, active?, ptr? }`. `ptr: true` on an A or AAAA record also creates its PTR record (see below) |
 | GET | `/zones/:zoneId/records/:recordId` | signed in | Read one record |
 | PATCH | `/zones/:zoneId/records/:recordId` | admin | Update `name`, `data`, `ttl` or `active`. The fields of `data` that are left out keep their value |
 | DELETE | `/zones/:zoneId/records/:recordId` | admin | Delete a record |
@@ -672,6 +673,9 @@ meaning as for `GET /users`.
 | `data` | required | The value of the record; its fields depend on the type |
 | `ttl` | `null` | TTL in seconds; `null` means the TTL of the zone |
 | `active` | `true` | An inactive record is kept, but is not meant to be served |
+| `ptr` | `false` | Only when creating an A or AAAA record: `true` also creates the PTR record in the most specific active reverse zone of this server (since 2.17.0) |
+
+**The PTR record that comes with an address (since 2.17.0).** With `"ptr": true` the answer has a `ptr` field next to the record: `{ "created": true, "record": { ... } }`, or `{ "created": false, "reason": ... }` with `no-reverse-zone` (and `zone`, the reverse zone to create: the /24 of an IPv4 address, the /64 of an IPv6 address), `exists` (the same PTR is there), `other-ptr` (the address has a PTR of another name: it is left as it is, with its `target`), `read-only` (the reverse zone is a copy of another server's zone) or `failed`. The A or AAAA record is saved in any case; a refused PTR is never an error of the record. The same works for standalone records (`POST /records`).
 
 The fields of `data` are the properties of the record classes of njord-ns-server:
 
