@@ -46,3 +46,59 @@ test('off by default; switch on, change the key, switch off; no private key is s
         await mongoose.disconnect();
     }
 });
+
+test('backup: the keys are in an export only when asked for, are readable only with the same server key, and come back on import', async (t) => {
+    try {
+        await mongoose.connect(`${URI}/freya_test_dnssec_backup_${process.pid}`, { serverSelectionTimeoutMS: 1500 });
+    } catch {
+        return t.skip('no MongoDB');
+    }
+    try {
+        require('../model/mongoDB/manager');
+        const zones = require('../services/dnsService/zoneService');
+        const service = require('../services/dnsService/dnssecService');
+        const backup = require('../services/backupService/backupService');
+        const signed = await zones.createZone({ name: 'signed.test', soa: { host: 'ns1.signed.test' } }, {});
+        await zones.createZone({ name: 'plain.test', soa: { host: 'ns1.plain.test' } }, {});
+        await service.addKey(signed.id, {});
+
+        assert.equal((await backup.exportData({}, {})).data.dnssec, undefined, 'not in the default export');
+        assert.equal((await backup.exportData({ include: 'zones' }, {})).data.dnssec, undefined);
+        const exported = await backup.exportData({ include: 'zones,dnssec' }, {});
+        assert.deepEqual(exported.data.dnssec.map((item) => [item.zone, item.keys.length]), [['signed.test', 1]]);
+        assert.doesNotMatch(JSON.stringify(exported.data.dnssec), /PRIVATE KEY/);
+
+        // to an empty system: the zone first, then its key; the same DS record as before
+        const before = (await service.status(signed.id)).keys[0].ds;
+        await mongoose.connection.dropDatabase();
+        let report = await backup.importData(exported, {}, {});
+        assert.equal(report.dnssec.created, 1, JSON.stringify(report));
+        const restored = await require('../services/dnsService/zoneService').listZones({}, { role: 'admin' });
+        const again = restored.items.find((zone) => zone.name === 'signed.test');
+        assert.equal((await service.status(again.id)).keys[0].ds, before);
+
+        // a second import keeps what is there; overwrite replaces; a dry run writes nothing
+        assert.equal((await backup.importData(exported, {}, {})).dnssec.skipped, 1);
+        assert.equal((await backup.importData(exported, { existing: 'overwrite' }, {})).dnssec.updated, 1);
+        await service.disable(again.id, {});
+        report = await backup.importData(exported, { dryRun: 'true' }, {});
+        assert.equal(report.dnssec.created, 1);
+        assert.equal((await service.status(again.id)).enabled, false, 'a dry run wrote nothing');
+
+        // a key that this server can not read is refused
+        const bad = JSON.parse(JSON.stringify(exported));
+        bad.data.dnssec[0].keys[0].secret = 'v1.AAAA.AAAA.AAAA';
+        report = await backup.importData(bad, {}, {});
+        assert.equal(report.dnssec.failed, 1);
+        assert.match(report.errors[0].error, /FREYA_DNSSEC_KEY/);
+        // a key of another zone does not read for this one (the name is part of what is authenticated)
+        const swapped = JSON.parse(JSON.stringify(exported));
+        swapped.data.zones.push({ name: 'other.test', ttl: 300, active: true, soa: swapped.data.zones[0].soa, records: [] });
+        swapped.data.dnssec[0].zone = 'other.test';
+        report = await backup.importData(swapped, {}, {});
+        assert.equal(report.dnssec.failed, 1);
+    } finally {
+        await mongoose.connection.dropDatabase();
+        await mongoose.disconnect();
+    }
+});

@@ -95,4 +95,43 @@ async function disable(zoneId, actor) {
     }
 }
 
-module.exports = { keysOf, status, addKey, removeKey, disable };
+// For the backup (AES-34): the keys as they are stored, encrypted with this server's FREYA_DNSSEC_KEY. Only an export that asks for
+// them has them, and only this server's key (or the same one on another server) reads them again.
+async function exportKeys() {
+    const [zones, keys] = await Promise.all([mongoose.model('Zone').find().select('name').lean(), ZoneKey.find().sort({ createdAt: 1, _id: 1 }).lean()]);
+    const names = new Map(zones.map((zone) => [String(zone._id), zone.name]));
+    const byZone = new Map();
+    for (const key of keys) {
+        if (!names.has(String(key.zone))) continue;
+        if (!byZone.has(String(key.zone))) byZone.set(String(key.zone), []);
+        byZone.get(String(key.zone)).push({ secret: key.secret, createdAt: key.createdAt });
+    }
+    return [...byZone].map(([id, list]) => ({ zone: names.get(id), keys: list })).sort((a, b) => a.zone.localeCompare(b.zone));
+}
+
+// A stored key must be readable here, for this zone, before it is accepted
+function assertReadable(zoneName, secret) {
+    if (!secretKey()) throw new HttpError(409, 'DNSSEC keys can be imported only when FREYA_DNSSEC_KEY is set');
+    try {
+        if (typeof secret !== 'string') throw new Error('not text');
+        dnssec.loadKey(zoneName, decrypt(zoneName, secret));
+    } catch {
+        throw new HttpError(400, `A key of ${zoneName} can not be read here: FREYA_DNSSEC_KEY must be the one the export was made with`);
+    }
+}
+
+// Puts the keys of an export on a zone: what it has is replaced when `replace`. Returns the number of keys written.
+async function restoreKeys(zone, keys, { replace = false, dryRun = false } = {}) {
+    if (!Array.isArray(keys) || !keys.length || keys.length > MAX_KEYS) throw new HttpError(400, `keys must be a list of one or ${MAX_KEYS}`);
+    for (const key of keys) assertReadable(zone.name, dnsDataSecret(key));
+    const has = zone._id ? await ZoneKey.countDocuments({ zone: zone._id }) : 0;
+    if (has && !replace) return 0;
+    if (dryRun) return keys.length;
+    if (has) await ZoneKey.deleteMany({ zone: zone._id });
+    for (const key of keys) await ZoneKey.create({ zone: zone._id, secret: key.secret, ...(key.createdAt ? { createdAt: new Date(key.createdAt) } : {}) });
+    await zoneService.bumpSerial(zone._id);
+    return keys.length;
+}
+const dnsDataSecret = (key) => (key && typeof key === 'object' ? key.secret : undefined);
+
+module.exports = { keysOf, status, addKey, removeKey, disable, exportKeys, restoreKeys };
