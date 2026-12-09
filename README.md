@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.15.1. It is the administrative
+Management API for the Freya DNS server, version 2.16.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1311,10 +1311,12 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
-### 2.16.0 (candidate)
+### 2.16.0
 
-- Zone files (AES-37): `GET /zones/:zoneId/export` and `POST /zones/import` (with the preview), see *Zone files*.
-- DNSSEC signing of the zones, with the backup of the keys (AES-34, AES-36).
+- **DNSSEC signing of the zones** (AES-34, AES-36): off for every zone until it is switched on. `GET/POST/DELETE /zones/:zoneId/dnssec` and `DELETE /zones/:zoneId/dnssec/keys/:keyId`: ECDSA P-256 (algorithm 13), the DS record for the parent, a key change with two keys. **Needs `FREYA_DNSSEC_KEY`** (32 bytes in base64) to encrypt the private keys; keep a copy. The keys of a zone are one document and every change of them is a single write, so a failed or concurrent change never leaves a signed zone without keys.
+- The export of the configuration holds the keys only with `include=dnssec` (encrypted; for an admin, not for an API token); the import restores them and needs the same `FREYA_DNSSEC_KEY`.
+- **Zone files** (AES-37): `GET /zones/:zoneId/export` and `POST /zones/import` (with the preview and a list of the lines that were not read), see *Zone files*. A file whose SOA record is not at the top of the zone is refused as a whole.
+- Needs njord-ns-server 2.9.0.
 
 ### 2.15.2
 
