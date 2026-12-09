@@ -6,6 +6,7 @@ const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
 const dnsData = require('./dnsData');
+const reverse = require('./reverse');
 
 const SORTABLE = new Set(['name', 'active', 'ttl', 'createdAt', 'updatedAt']);
 const MAX_SERIAL = 0xffffffff;
@@ -89,6 +90,13 @@ async function createZone(data, actor, options = {}) {
     return zone.toJSON();
 }
 
+// A reverse zone from a network (AES-39): data: { cidr, soa?, ttl?, active? }; the name is made from the CIDR.
+async function createReverseZone(data, actor) {
+    dnsData.assertOnly(data, ['cidr', 'soa', 'ttl', 'active']);
+    const { cidr, ...rest } = data;
+    return createZone({ ...rest, name: reverse.zoneNameForCidr(cidr) }, actor);
+}
+
 // data: { soa?, ttl?, active? } - the fields of soa that are left out keep their value.
 async function updateZone(id, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'name' in data) {
@@ -133,6 +141,7 @@ async function deleteZone(id, actor) {
 }
 
 module.exports = {
+    createReverseZone,
     findZone,
     assertWritable,
     bumpSerial,

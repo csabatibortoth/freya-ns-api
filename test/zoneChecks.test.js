@@ -160,6 +160,7 @@ withDb('a page of 100 zones with several name servers each: right counts, three 
         const i = Number(item.name.slice(4, 7));
         assert.equal(item.problems, i % 4 === 0 ? 2 : i % 4 === 1 ? 0 : 1, item.name);
     }
-    // the list itself (find + count) and the three of the checks
-    assert.ok(queries > 0 && queries <= 6, `${queries} queries`);
+    // the list itself (find + count), the three of the checks and at most six of the agreement of A and PTR (AES-39):
+    // a number that does not grow with the number of zones
+    assert.ok(queries > 0 && queries <= 12, `${queries} queries`);
 });
