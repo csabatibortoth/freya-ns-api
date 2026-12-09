@@ -221,7 +221,8 @@ function dsData(tokens) {
 /**
  * The zone of a zone file. Gives { origin, ttl, soa, records, problems }: origin is the name of the zone (the `origin`
  * option, or the owner of the SOA record), soa the data of its SOA record, records [{ name, type, ttl, data, line }]
- * and problems [{ line, message, skipped }]: `skipped` marks what was left out on purpose.
+ * and problems [{ line, message, skipped?, fatal? }]: `skipped` marks what was left out on purpose, `fatal` a fault of
+ * the file as a whole (no SOA, a second one, a SOA that is not at the top of the zone): nothing of it is imported.
  */
 function parse(source, { origin = null } = {}) {
     const problems = [];
@@ -296,7 +297,10 @@ function parse(source, { origin = null } = {}) {
         try {
             if (type === 'SOA') {
                 need(fields, 7, 'SOA');
-                if (result.soa) throw new Error('the zone has a second SOA record');
+                if (result.soa) {
+                    problems.push({ line, message: 'the file has a second SOA record: nothing is imported', fatal: true });
+                    continue;
+                }
                 const at = (index, what) => {
                     const value = ttlOf(fields[index]);
                     if (value === null) throw new Error(`${what} must be a number of seconds, not ${fields[index]}`);
@@ -314,6 +318,7 @@ function parse(source, { origin = null } = {}) {
                     ttl: at(6, 'the minimum time'),
                 };
                 result.soaOwner = owner;
+                result.soaLine = line;
                 continue;
             }
 
@@ -326,8 +331,10 @@ function parse(source, { origin = null } = {}) {
         }
     }
 
-    if (!result.soa) problems.push({ line: 0, message: 'the file has no SOA record' });
-    else if (result.soaOwner !== result.origin) problems.push({ line: 0, message: `the SOA record belongs to ${result.soaOwner}, not to ${result.origin}` });
+    if (!result.soa) problems.push({ line: 0, message: 'the file has no SOA record', fatal: true });
+    else if (result.soaOwner !== result.origin) {
+        problems.push({ line: result.soaLine, message: `the SOA record belongs to ${result.soaOwner}, not to the zone ${result.origin}: nothing is imported`, fatal: true });
+    }
     // a record without a TTL: the minimum of the SOA record (RFC 2308 4)
     for (const record of result.records) record.ttl ??= result.ttl ?? result.soa?.ttl ?? null;
     return result;
@@ -339,7 +346,8 @@ function parse(source, { origin = null } = {}) {
  */
 function toDocument(parsed) {
     const document = (zones) => ({ format: 'freya-ns-api-export', formatVersion: 1, data: { zones } });
-    if (!parsed.origin || !parsed.soa) return document([]);
+    // a fault of the file as a whole: nothing is written, not even for the parts that could be read
+    if (!parsed.origin || !parsed.soa || parsed.problems.some((problem) => problem.fatal)) return document([]);
     return document([{
             name: parsed.origin,
             soa: parsed.soa,

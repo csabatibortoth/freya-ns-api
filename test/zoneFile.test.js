@@ -56,6 +56,7 @@ test('parse: no SOA, a second SOA, another class, $INCLUDE', () => {
     assert.match(zoneFile.parse('a.test. IN A 192.0.2.1').problems.at(-1).message, /no SOA/);
     const twice = zoneFile.parse('a.test. IN SOA n.a.test. h.a.test. 1 2 3 4 5\na.test. IN SOA n.a.test. h.a.test. 1 2 3 4 5\n');
     assert.match(twice.problems[0].message, /second SOA/);
+    assert.deepEqual(zoneFile.toDocument(twice).data.zones, []);
     const other = zoneFile.parse('$ORIGIN a.test.\n$INCLUDE x\n@ CH A 1.2.3.4\n');
     assert.deepEqual(other.problems.slice(0, 2).map((problem) => problem.skipped), [true, true]);
 });
@@ -143,4 +144,31 @@ test('import: a file that is not a zone is refused or reported', async (t) => {
     const report = await service.importZone('a IN A 192.0.2.1\n', {}, {});
     assert.equal(report.zones, undefined);
     assert.match(report.problems.at(-1).message, /no SOA/);
+});
+
+test('a SOA that is not at the top of the zone is a fault of the whole file: no zone is made of it', () => {
+    const wrong = zoneFile.parse('$ORIGIN a.test.\nsub IN SOA ns hostmaster 1 2 3 4 5\n@ IN A 192.0.2.1\n');
+    assert.equal(wrong.problems.find((problem) => problem.fatal).line, 2);
+    assert.deepEqual(zoneFile.toDocument(wrong).data.zones, []);
+    // the origin that is asked for must be the owner of the SOA record as well
+    const asked = zoneFile.parse('b.test. IN SOA ns hostmaster 1 2 3 4 5\n', { origin: 'a.test' });
+    assert.ok(asked.problems.some((problem) => problem.fatal));
+    assert.deepEqual(zoneFile.toDocument(asked).data.zones, []);
+});
+
+test('import: a mismatching SOA writes nothing, also with overwrite, and the zone that is there is kept', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const actor = { id: null, username: 'tester', role: 'admin' };
+    const Zone = mongoose.models.Zone;
+    const Record = require('../model/mongoDB/recordModel');
+    await service.importZone('$ORIGIN keep.test.\n@ IN SOA ns1 hostmaster 5 1h 10m 1w 5m\n@ IN NS ns1\nns1 IN A 192.0.2.1\n', {}, actor);
+    const before = JSON.stringify([await Zone.find().lean(), await Record.find().lean()]);
+
+    const wrong = '$ORIGIN keep.test.\nsub IN SOA evil hostmaster 99 1h 10m 1w 5m\n@ IN A 203.0.113.9\n';
+    for (const query of [{}, { existing: 'overwrite' }, { dryRun: 'true', existing: 'overwrite' }]) {
+        const report = await service.importZone(wrong, query, actor);
+        assert.equal(report.zones, undefined);
+        assert.ok(report.problems.some((problem) => problem.fatal));
+    }
+    assert.equal(JSON.stringify([await Zone.find().lean(), await Record.find().lean()]), before);
 });

@@ -102,3 +102,50 @@ test('backup: the keys are in an export only when asked for, are readable only w
         await mongoose.disconnect();
     }
 });
+
+test('key set: concurrent changes and a failed restore never leave the zone without keys (review of AES-34)', async (t) => {
+    try {
+        await mongoose.connect(`${URI}/freya_test_dnssec_atomic_${process.pid}`, { serverSelectionTimeoutMS: 1500 });
+    } catch {
+        return t.skip('no MongoDB');
+    }
+    try {
+        require('../model/mongoDB/manager');
+        await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
+        const zones = require('../services/dnsService/zoneService');
+        const service = require('../services/dnsService/dnssecService');
+        const zone = await zones.createZone({ name: 'race.test', soa: { host: 'ns1.race.test' } }, {});
+        const keyIds = async () => (await service.status(zone.id)).keys.map((key) => key.id);
+
+        // five at once: a zone has at most two keys
+        const added = await Promise.allSettled(Array.from({ length: 5 }, () => service.addKey(zone.id, {})));
+        assert.equal(added.filter((result) => result.status === 'fulfilled').length, 2);
+        assert.ok(added.filter((result) => result.status === 'rejected').every((result) => result.reason.status === 409));
+        const [first, second] = await keyIds();
+        assert.equal((await keyIds()).length, 2);
+
+        // both removed at once: one stays
+        const removed = await Promise.allSettled([service.removeKey(zone.id, first, {}), service.removeKey(zone.id, second, {})]);
+        assert.equal(removed.filter((result) => result.status === 'fulfilled').length, 1);
+        assert.equal((await keyIds()).length, 1);
+        const kept = await keyIds();
+
+        // a restore with a key that can not be read changes nothing; with readable keys it replaces the set in one write
+        const backup = await service.exportKeys();
+        const bad = [{ secret: backup[0].keys[0].secret }, { secret: 'v1.garbage.garbage.garbage' }];
+        const doc = await zones.findZone(zone.id);
+        await assert.rejects(service.restoreKeys(doc, bad, { replace: true }), { status: 400 });
+        assert.deepEqual(await keyIds(), kept);
+        assert.equal(await service.restoreKeys(doc, backup[0].keys, { replace: true }), 1);
+        assert.equal((await keyIds()).length, 1);
+        // without replace a set that is there is kept
+        assert.equal(await service.restoreKeys(doc, backup[0].keys), 0);
+        // and a zone that is switched off stays so for a second switch-off
+        await service.disable(zone.id, {});
+        await service.disable(zone.id, {});
+        assert.equal((await service.status(zone.id)).enabled, false);
+    } finally {
+        await mongoose.connection.dropDatabase();
+        await mongoose.disconnect();
+    }
+});

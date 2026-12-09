@@ -39,7 +39,7 @@ function decrypt(zoneName, stored) {
 // The keys of a zone, ready to sign with (dnssec.loadKey). Rejects when one can not be read: a signed zone must not
 // silently be served unsigned.
 async function keysOf(zone) {
-    const stored = await ZoneKey.find({ zone: zone._id }).sort({ createdAt: 1, _id: 1 }).lean();
+    const stored = (await ZoneKey.findOne({ zone: zone._id }).lean())?.keys ?? [];
     if (stored.length && !secretKey()) throw new Error(`${zone.name} is signed, but FREYA_DNSSEC_KEY is not set`);
     return stored.map((key) => ({ id: String(key._id), createdAt: key.createdAt, ...dnssec.loadKey(zone.name, decrypt(zone.name, key.secret)) }));
 }
@@ -63,13 +63,27 @@ async function status(zoneId) {
     };
 }
 
+// Every change of the key set of a zone is ONE write to ONE document, with its condition in the filter: two requests at
+// the same time can not both pass a check that only one of them may pass, and a change that fails writes nothing (review
+// of AES-34). The serial is raised after it: it only tells the secondaries, which a signed zone has none.
+const duplicate = (err) => err?.code === 11000;
+
 // Switches signing on, or adds the second key of a key change
 async function addKey(zoneId, actor) {
     const zone = await zoneService.findZone(zoneId);
     zoneService.assertWritable(zone);
     if (!secretKey()) throw new HttpError(409, 'DNSSEC needs FREYA_DNSSEC_KEY in the environment of the server: 32 bytes in base64 (openssl rand -base64 32)');
-    if ((await ZoneKey.countDocuments({ zone: zone._id })) >= MAX_KEYS) throw new HttpError(409, 'A key change is under way: remove the old key first');
-    await ZoneKey.create({ zone: zone._id, secret: encrypt(zone.name, dnssec.createKey()) });
+    const key = { secret: encrypt(zone.name, dnssec.createKey()), createdAt: new Date() };
+    const underway = new HttpError(409, 'A key change is under way: remove the old key first');
+    await ZoneKey.init(); // the unique index of the zone is what refuses a third key
+    try {
+        // the second key: only to a set that has one; the first: the upsert makes the document. A set of two matches neither
+        // (the upsert then meets the unique index of the zone)
+        const added = await ZoneKey.updateOne({ zone: zone._id, [`keys.${MAX_KEYS - 1}`]: { $exists: false } }, { $push: { keys: key } }, { upsert: true });
+        if (!added.matchedCount && !added.upsertedCount) throw underway;
+    } catch (err) {
+        throw duplicate(err) ? underway : err;
+    }
     await zoneService.bumpSerial(zone._id);
     logService.addSecurityLogInfoEntry('DNSSEC key created for ', zone.name, ' by ', actor?.username);
     return status(zoneId);
@@ -78,9 +92,10 @@ async function addKey(zoneId, actor) {
 // Removes the old key of a key change. The last one is only removed by switching signing off.
 async function removeKey(zoneId, keyId, actor) {
     const zone = await zoneService.findZone(zoneId);
-    if (!mongoose.isValidObjectId(keyId) || !(await ZoneKey.exists({ _id: keyId, zone: zone._id }))) throw new HttpError(404, 'The zone has no such key');
-    if ((await ZoneKey.countDocuments({ zone: zone._id })) < 2) throw new HttpError(409, 'This is the only key of the zone: switch DNSSEC off instead');
-    await ZoneKey.deleteOne({ _id: keyId });
+    if (!mongoose.isValidObjectId(keyId) || !(await ZoneKey.exists({ zone: zone._id, 'keys._id': keyId }))) throw new HttpError(404, 'The zone has no such key');
+    // only from a set of two: the condition is in the write, so two removals at once leave one key, not none
+    const removed = await ZoneKey.updateOne({ zone: zone._id, 'keys._id': keyId, 'keys.1': { $exists: true } }, { $pull: { keys: { _id: keyId } } });
+    if (!removed.modifiedCount) throw new HttpError(409, 'This is the only key of the zone: switch DNSSEC off instead');
     await zoneService.bumpSerial(zone._id);
     logService.addSecurityLogInfoEntry('DNSSEC key removed from ', zone.name, ' by ', actor?.username);
     return status(zoneId);
@@ -88,7 +103,7 @@ async function removeKey(zoneId, keyId, actor) {
 
 async function disable(zoneId, actor) {
     const zone = await zoneService.findZone(zoneId);
-    const { deletedCount } = await ZoneKey.deleteMany({ zone: zone._id });
+    const { deletedCount } = await ZoneKey.deleteOne({ zone: zone._id });
     if (deletedCount) {
         await zoneService.bumpSerial(zone._id);
         logService.addSecurityLogInfoEntry('DNSSEC switched off for ', zone.name, ' by ', actor?.username);
@@ -98,15 +113,12 @@ async function disable(zoneId, actor) {
 // For the backup (AES-34): the keys as they are stored, encrypted with this server's FREYA_DNSSEC_KEY. Only an export that asks for
 // them has them, and only this server's key (or the same one on another server) reads them again.
 async function exportKeys() {
-    const [zones, keys] = await Promise.all([mongoose.model('Zone').find().select('name').lean(), ZoneKey.find().sort({ createdAt: 1, _id: 1 }).lean()]);
+    const [zones, sets] = await Promise.all([mongoose.model('Zone').find().select('name').lean(), ZoneKey.find().lean()]);
     const names = new Map(zones.map((zone) => [String(zone._id), zone.name]));
-    const byZone = new Map();
-    for (const key of keys) {
-        if (!names.has(String(key.zone))) continue;
-        if (!byZone.has(String(key.zone))) byZone.set(String(key.zone), []);
-        byZone.get(String(key.zone)).push({ secret: key.secret, createdAt: key.createdAt });
-    }
-    return [...byZone].map(([id, list]) => ({ zone: names.get(id), keys: list })).sort((a, b) => a.zone.localeCompare(b.zone));
+    return sets
+        .filter((set) => names.has(String(set.zone)))
+        .map((set) => ({ zone: names.get(String(set.zone)), keys: set.keys.map((key) => ({ secret: key.secret, createdAt: key.createdAt })) }))
+        .sort((a, b) => a.zone.localeCompare(b.zone));
 }
 
 // A stored key must be readable here, for this zone, before it is accepted
@@ -121,14 +133,23 @@ function assertReadable(zoneName, secret) {
 }
 
 // Puts the keys of an export on a zone: what it has is replaced when `replace`. Returns the number of keys written.
+// Every key is checked before anything is written, and the set is written in one operation: a key that can not be read, or
+// a failure of the database, leaves the set the zone had (review of AES-34).
 async function restoreKeys(zone, keys, { replace = false, dryRun = false } = {}) {
     if (!Array.isArray(keys) || !keys.length || keys.length > MAX_KEYS) throw new HttpError(400, `keys must be a list of one or ${MAX_KEYS}`);
     for (const key of keys) assertReadable(zone.name, dnsDataSecret(key));
-    const has = zone._id ? await ZoneKey.countDocuments({ zone: zone._id }) : 0;
+    const has = zone._id ? await ZoneKey.exists({ zone: zone._id }) : false;
     if (has && !replace) return 0;
     if (dryRun) return keys.length;
-    if (has) await ZoneKey.deleteMany({ zone: zone._id });
-    for (const key of keys) await ZoneKey.create({ zone: zone._id, secret: key.secret, ...(key.createdAt ? { createdAt: new Date(key.createdAt) } : {}) });
+    await ZoneKey.init();
+    const set = keys.map((key) => ({ secret: key.secret, createdAt: key.createdAt ? new Date(key.createdAt) : new Date() }));
+    if (replace) {
+        await ZoneKey.updateOne({ zone: zone._id }, { $set: { keys: set } }, { upsert: true });
+    } else {
+        // only when the zone still has none: a set made in the meantime is kept
+        const written = await ZoneKey.updateOne({ zone: zone._id }, { $setOnInsert: { keys: set } }, { upsert: true });
+        if (!written.upsertedCount) return 0;
+    }
     await zoneService.bumpSerial(zone._id);
     return keys.length;
 }
