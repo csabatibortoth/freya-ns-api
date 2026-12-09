@@ -9,7 +9,7 @@ const logService = require('./services/logService/logService');
 
 // These take a body that is larger than the limit of the rest, and read it in their own route:
 // after the token and the role are checked, so that nobody else can make the server parse it.
-const READS_OWN_BODY = new Set(['/api/backup/import', '/api/monitoring/queries']);
+const READS_OWN_BODY = new Set(['/api/backup/import', '/api/zones/import', '/api/monitoring/queries']);
 
 function createApp() {
     const app = express();

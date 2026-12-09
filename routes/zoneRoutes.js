@@ -6,6 +6,8 @@ const recordService = require('../services/dnsService/recordService');
 const zoneService = require('../services/dnsService/zoneService');
 const zoneChecks = require('../services/dnsService/zoneChecks');
 const dnssecService = require('../services/dnsService/dnssecService');
+const zoneFileService = require('../services/dnsService/zoneFileService');
+const config = require('../config/config');
 
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
@@ -25,6 +27,22 @@ router.get('/', signedIn, async (req, res) => {
 router.post('/', audited('zone.create', { kind: 'zone' }), requireCan('zone.manage'), async (req, res) => {
     const zone = await zoneService.createZone(req.body, req.user);
     res.status(201).location(`${req.baseUrl}/${zone.id}`).json(zone);
+});
+
+// Zone files (AES-37): the text of RFC 1035, as BIND and the providers have it. A dry run is the preview.
+// The body is read here (text, larger than the other requests) after the right is checked: see READS_OWN_BODY in app.js.
+const asImport = audited('zone.import', { kind: 'zone' });
+const asPreview = audited('zone.importPreview', { kind: 'zone' });
+const auditImport = (req, res, next) => (req.query.dryRun === 'true' ? asPreview : asImport)(req, res, next);
+auditImport.auditAction = asImport.auditAction; // the mark the route inventory test looks for
+
+router.post('/import', auditImport, requireCan('zone.manage'), express.text({ type: () => true, limit: `${config.importMaxSizeMb}mb` }), async (req, res) => {
+    res.json(await zoneFileService.importZone(req.body, req.query, req.user));
+});
+
+router.get('/:zoneId/export', requireCan('zone.read'), async (req, res) => {
+    const { name, text } = await zoneFileService.exportZone(req.params.zoneId);
+    res.attachment(`${name}.zone`).type('text/plain; charset=utf-8').send(text);
 });
 
 router.get('/:zoneId', requireCan('zone.read'), async (req, res) => {

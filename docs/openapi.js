@@ -1264,6 +1264,33 @@ const paths = {
         },
     },
 
+    '/zones/import': {
+        post: {
+            tags: ['Export and import'],
+            summary: 'Import a zone file (RFC 1035, as BIND writes it) as a zone',
+            description:
+                'Requires the right to create zones. The body is the text of the file. A line that is wrong is listed in `problems` ' +
+                'with its number, and the rest is read; `$INCLUDE`, `$GENERATE`, other classes and signed data are left out (`skipped`). ' +
+                'The records go through the checks of the import of the configuration, and the report is the same, with `zone`, ' +
+                '`readRecords` and `problems`.',
+            parameters: [
+                queryParam('origin', { type: 'string', example: 'example.com' }, 'The name of the zone for a file without `$ORIGIN`'),
+                queryParam('existing', { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' }, 'What happens to what is there already'),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'The preview: every check, the same report, nothing is written'),
+            ],
+            requestBody: { required: true, content: { 'text/plain': { schema: { type: 'string' } } } },
+            responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403),
+        },
+    },
+    '/zones/{zoneId}/export': {
+        get: {
+            tags: ['Export and import'],
+            summary: 'The zone as a zone file',
+            description: 'The SOA record and the records in the text format of RFC 1035, saved as `<zone>.zone`. A record that is switched off is a comment.',
+            parameters: [ZONE_ID],
+            responses: responses({ 200: { description: 'The zone file', content: { 'text/plain': { schema: { type: 'string' } } } } }, 403, 404),
+        },
+    },
     '/backup/export': {
         get: {
             tags: ['Export and import'],

@@ -602,6 +602,8 @@ Rules worth knowing:
 | GET | `/zones` | signed in | List zones; `checks=true` adds `problems`, the number of problems each zone has (see the next row) |
 | POST | `/zones` | admin | Create a zone: `{ name, soa: { host, ... }, ttl?, active? }` |
 | GET | `/zones/:zoneId` | signed in | Read one zone |
+| GET | `/zones/:zoneId/export` | signed in | The zone as a zone file (RFC 1035, as BIND writes it), saved as `<zone>.zone`. A record that is switched off is a comment (since 2.16.0) |
+| POST | `/zones/import` | admin | Read a zone file (the body, as text) as a zone: `?origin=` names the zone for a file without `$ORIGIN`, `?existing=skip\|overwrite`, `?dryRun=true` is the preview. The report is that of `/backup/import`, with `zone`, `readRecords` and `problems` (`[{ line, message, skipped? }]`: what could not be read, or was left out on purpose). Since 2.16.0 |
 | GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
 | PATCH | `/zones/:zoneId` | admin | Update `soa`, `ttl` or `active`. The fields of `soa` that are left out keep their value |
 | DELETE | `/zones/:zoneId` | admin | Delete a zone **and all of its records** |
@@ -1290,7 +1292,29 @@ A zone is unsigned until signing is switched on for it. It needs `FREYA_DNSSEC_K
 
 **Key change:** add the second key, wait for the TTL of the `DNSKEY` records, replace the `DS` record at the parent with the new one, wait for the TTL of the old `DS`, remove the old key. **Switching off:** remove the `DS` record at the parent first and wait for its TTL, or the zone stops resolving for validating resolvers.
 
+### Zone files
+
+`GET /zones/:zoneId/export` writes the text of a zone and `POST /zones/import` reads it, so that a zone moves from BIND,
+Knot or a provider and back. Understood: `$ORIGIN` and `$TTL` (also `1h30m`), relative names and `@`, an owner left
+out (the line before), records over several lines in parentheses, comments, `IN` as class, A, AAAA, CNAME, NS, PTR,
+MX, SRV, TXT (the strings are joined), CAA, TLSA, SSHFP, NAPTR, SVCB, HTTPS, DNAME, DS, and any type in the form of
+RFC 3597 (`\# 4 0a0b0c0d`). Left out, and listed as such: `$INCLUDE`, `$GENERATE`, other classes, and the signed data
+(DNSKEY, RRSIG, NSEC...), which this server makes when the zone is signed. A line that is wrong is listed with its
+number and the rest is read. The file goes through the checks of the import of the configuration: a record the zone has
+is kept (`existing=skip`) or updated, nothing is deleted, and the serial of the file is kept for a new zone.
+
+```
+curl -H "Authorization: Bearer <token>" "http://old:45451/api/zones/<id>/export" -o example.com.zone
+curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: Bearer <token>" \
+  -H "Content-Type: text/plain" --data-binary @example.com.zone
+```
+
 ## Release notes
+
+### 2.16.0 (candidate)
+
+- Zone files (AES-37): `GET /zones/:zoneId/export` and `POST /zones/import` (with the preview), see *Zone files*.
+- DNSSEC signing of the zones, with the backup of the keys (AES-34, AES-36).
 
 ### 2.15.2
 
