@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.16.0. It is the administrative
+Management API for the Freya DNS server, version 2.17.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1314,6 +1314,13 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 ```
 
 ## Release notes
+
+### 2.17.0
+
+- **Reverse zones from a network** (AES-39): `POST /zones/reverse` with `{ cidr, soa }` makes the zone, named from the network (`192.168.1.0/24` is `1.168.192.in-addr.arpa`, `2001:db8::/32` is `8.b.d.0.1.0.0.2.ip6.arpa`). IPv4 follows the label borders (/8, /16, /24), IPv6 the hex digits; a network between them (classless delegation, RFC 2317) answers 400 with the reason.
+- **The PTR record that comes with an address**: `"ptr": true` on a new A or AAAA record (in a zone or standalone) also creates the PTR record in the most specific active reverse zone of this server. The answer has a `ptr` field with what became of it; the A or AAAA record is saved in any case.
+- **Three new zone checks**: `a-no-ptr`, `ptr-mismatch`, `ptr-no-address` (A and PTR agree, only where both zones are on this server).
+- No change needed to upgrade; njord-ns-server stays at 2.9.0.
 
 ### 2.16.0
 
