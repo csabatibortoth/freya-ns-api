@@ -191,3 +191,24 @@ withDb('two mail templates at once with other SPF and DMARC values: one SPF and 
     assert.equal(txt.filter((value) => /^v=DMARC1/i.test(value)).length, 1, txt.join(' | '));
     assert.equal(answers.filter((res) => res.body.problems.some((p) => p.skipped)).length, 2, 'the other two were told');
 });
+
+withDb('a preview leaves the zone as it is: its write guard, serial and records (AES-40 review 2)', async () => {
+    const made = await call('ada', 'POST', '/zones', { name: 'preview.example', soa: { host: 'ns1.preview.example' } });
+    zones['preview.example'] = made.body.id;
+    const zoneDoc = () => mongoose.connection.db.collection('zones').findOne({ _id: new mongoose.Types.ObjectId(made.body.id) });
+    const before = await zoneDoc();
+    const records = await recordsOf('preview.example');
+    for (const body of [{ template: 'mail', values: { spf: 'v=spf1 mx -all' } }, { template: 'web', values: { ipv4: '192.0.2.30' } }]) {
+        const res = await apply('preview.example', body, '?dryRun=true');
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.ok(res.body.records.created > 0);
+    }
+    const after = await zoneDoc();
+    assert.equal(after.writeGuard ?? 0, before.writeGuard ?? 0, 'the zone was not claimed');
+    assert.equal(after.soa.serial, before.soa.serial);
+    assert.deepEqual(await recordsOf('preview.example'), records);
+    const real = await apply('preview.example', { template: 'web', values: { ipv4: '192.0.2.30' } });
+    assert.equal(real.status, 200, JSON.stringify(real.body));
+    const claimed = (await zoneDoc()).writeGuard ?? 0;
+    if (process.env.FREYA_TEST_MONGO?.includes('27018')) assert.ok(claimed > (before.writeGuard ?? 0), 'on a replica set the real one claims it');
+});

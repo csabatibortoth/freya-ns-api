@@ -135,7 +135,9 @@ async function applyTemplate(zoneId, data, query, actor) {
         const made = await recordsOf(zone, data.template, values);
         return { ...made, report: await require('../backupService/backupService').importRecords(zone, made.records, query, actor) };
     };
-    const { records, problems, report } = await oneAtATime(String(zone._id), () => storage.zoneWrite([zone._id], apply));
+    // a preview writes nothing: it does not claim the zone (that would hold up real changes) nor wait in the queue
+    const preview = query?.dryRun === 'true';
+    const { records, problems, report } = preview ? await apply() : await oneAtATime(String(zone._id), () => storage.zoneWrite([zone._id], apply));
     const list = records.map((record) => ({ name: record.name, type: record.type, data: record.data }));
     return { ...report, zone: zone.name, template: data.template, list, problems };
 }
