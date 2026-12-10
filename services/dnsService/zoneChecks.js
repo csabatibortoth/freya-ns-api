@@ -52,9 +52,10 @@ function servingZones(hosts, zones) {
 /**
  * The problems of each zone: Map(zone id -> [{ code, severity: 'error' | 'warning', name, message, repair }]). repair
  * is { record: { name, type, data } } when a record mends it as it is, { form: { name, type } } when an address is
- * needed first, or null. zones: [{ _id, name, soa: { host } }].
+ * needed first, or null. zones: [{ _id, name, soa: { host } }]. canRead(zoneId): may the one who asks read that zone
+ * (the SPF lookup count follows includes only into those); by default none.
  */
-async function checkZones(zones) {
+async function checkZones(zones, { canRead = () => false } = {}) {
     const result = new Map(zones.map((zone) => [String(zone._id), []]));
     if (!zones.length) return result;
 
@@ -120,21 +121,32 @@ async function checkZones(zones) {
         }
     }
     await checkAgreement(zones, result);
-    await checkMail(zones, result);
+    await checkMail(zones, result, canRead);
     return result;
 }
 
 const MAIL_VALUE = { $or: [{ 'data.target': mail.SPF_PREFIX }, { 'data.target': mail.DMARC_PREFIX }, { name: /(^|\.)_domainkey\./i }, { 'data.target': /^v=DKIM1\s*(;|$)/i }] };
 
-/** The SPF value of a domain for the lookup count: undefined when no active zone here holds it, null when it has none */
-function spfFinder() {
+// The SPF values one request may read for the lookup count (the zone and its records: two reads each); the answers are
+// kept, so a domain included by many records costs once. What is left over counts as not looked up ("at least").
+const SPF_FETCHES = 50;
+
+/**
+ * The SPF value of a domain for the lookup count: undefined when no active zone here holds it, when the one who asks
+ * may not read that zone (canRead(zoneId); its records are not read, so nothing of it is told), or when the reads of
+ * the request are used up; null when it has none.
+ */
+function spfFinder(canRead) {
     const cache = new Map();
+    let fetches = 0;
     return async (domain) => {
         if (cache.has(domain)) return cache.get(domain);
+        if (fetches >= SPF_FETCHES) return undefined; // not kept: a later domain may be in the cache
+        fetches += 1;
         const candidates = await Zone.find({ name: { $in: suffixes(domain) }, active: true }).select('_id name').lean();
         const zone = servingZones([domain], candidates).get(domain);
         let found;
-        if (zone) {
+        if (zone && canRead(zone._id)) {
             const records = await Record.find({ zone: zone._id, name: domain, type: 'TXT', 'data.target': mail.SPF_PREFIX, ...ACTIVE }).select('data').limit(2).lean();
             found = records.length === 1 ? records[0].data.target : null; // two: an error of its own (spf-multiple there)
         }
@@ -143,10 +155,10 @@ function spfFinder() {
     };
 }
 
-async function checkMail(zones, result) {
+async function checkMail(zones, result, canRead) {
     const records = await Record.find({ zone: { $in: zones.map((zone) => zone._id) }, type: 'TXT', ...ACTIVE, ...MAIL_VALUE })
         .select('zone name data').limit(CAP).lean();
-    const spfOf = spfFinder();
+    const spfOf = spfFinder(canRead); // one budget for the whole page
     const byName = new Map(); // zone id + name -> { spf: n, dmarc: n }
     for (const record of records) {
         const problems = result.get(String(record.zone));
@@ -262,7 +274,7 @@ async function checkAgreement(zones, result) {
  * lookups: { lookups, exact } for SPF }. name as typed (relative to the zone, @ or absolute); id: the record being
  * edited, which does not count as a second SPF or DMARC record.
  */
-async function checkMailValue(zone, { name, value, id } = {}) {
+async function checkMailValue(zone, { name, value, id } = {}, { canRead = () => false } = {}) {
     const dnsData = require('./dnsData');
     if (typeof value !== 'string' || value.length > 65535) throw dnsData.invalid({ value: 'value must be a text of at most 65535 bytes' });
     const owner = dnsData.parseOwnerName(typeof name === 'string' && name.trim() ? name : '@', zone.name);
@@ -270,7 +282,7 @@ async function checkMailValue(zone, { name, value, id } = {}) {
     const problems = [...checked.problems];
     let lookups = null;
     if (checked.kind === 'spf') {
-        const counted = await mail.countLookups(value, spfFinder());
+        const counted = await mail.countLookups(value, spfFinder(canRead));
         lookups = { lookups: counted.lookups, exact: counted.exact };
         problems.push(...mail.lookupProblems(counted));
     }
@@ -289,8 +301,8 @@ async function checkMailValue(zone, { name, value, id } = {}) {
     return { kind: checked.kind, name: owner, problems, lookups };
 }
 
-async function checkZone(zone) {
-    return (await checkZones([zone])).get(String(zone._id));
+async function checkZone(zone, options) {
+    return (await checkZones([zone], options)).get(String(zone._id));
 }
 
 module.exports = { checkZone, checkZones, checkMailValue };

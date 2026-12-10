@@ -28,9 +28,10 @@ function kindOf(value, name = '') {
 const cidr = (text, max) => text === undefined || (/^\d{1,3}$/.test(text) && Number(text) <= max);
 
 /**
- * One SPF value. Returns { problems, terms: [{ qualifier, name, value }], lookups, targets }: lookups is the count of
- * the terms that cost one (not the ones of the included domains), targets the domains of include and redirect
- * (without macros), to be followed by the caller.
+ * One SPF value. Returns { problems, terms: [{ qualifier, name, value }], lookups, targets, macros }: lookups is the
+ * count of the terms that cost one (not the ones of the included domains), targets the domains of include and
+ * redirect (without macros), to be followed by the caller; macros: an include or redirect with a macro (%{d}), whose
+ * domain is only known when a mail is checked.
  */
 function parseSpf(value) {
     const problems = [];
@@ -40,6 +41,7 @@ function parseSpf(value) {
     const modifiers = new Map();
     let lookups = 0;
     const targets = [];
+    let macros = false;
     let allAt = -1;
     for (const word of words.slice(1)) {
         const modifier = /^([A-Za-z][A-Za-z0-9_.-]*)=(.*)$/.exec(word);
@@ -50,7 +52,8 @@ function parseSpf(value) {
             if ((name === 'redirect' || name === 'exp') && !DOMAIN_SPEC.test(modifier[2])) problems.push(problem('spf-syntax', 'error', `${word}: ${name}= needs a domain.`));
             if (name === 'redirect') {
                 lookups += 1;
-                if (!modifier[2].includes('%')) targets.push(modifier[2].toLowerCase().replace(/\.$/, ''));
+                if (modifier[2].includes('%')) macros = true;
+                else targets.push(modifier[2].toLowerCase().replace(/\.$/, ''));
             }
             terms.push({ qualifier: '', name, value: modifier[2], modifier: true });
             continue;
@@ -71,7 +74,8 @@ function parseSpf(value) {
             case 'include':
             case 'exists':
                 if (!arg || !DOMAIN_SPEC.test(arg) || slash) bad(`${name} needs a domain (${name}:example.com)`);
-                else if (name === 'include' && !arg.includes('%')) targets.push(arg.toLowerCase().replace(/\.$/, ''));
+                else if (name === 'include' && arg.includes('%')) macros = true;
+                else if (name === 'include') targets.push(arg.toLowerCase().replace(/\.$/, ''));
                 break;
             case 'a':
             case 'mx': {
@@ -110,34 +114,38 @@ function parseSpf(value) {
     if (all && terms.slice(allAt + 1).some((term) => !term.modifier)) problems.push(problem('spf-after-all', 'warning', 'The terms after all are never looked at: put all last.'));
     if (all && modifiers.has('redirect')) problems.push(problem('spf-redirect-ignored', 'warning', 'redirect= is ignored when the record has all: remove one of them.'));
     if (!all && !modifiers.has('redirect')) problems.push(problem('spf-no-all', 'warning', 'The record does not end in -all (or ~all): the mail of every other server gets "neutral", which protects nothing.'));
-    return { problems, terms, lookups, targets };
+    return { problems, terms, lookups, targets, macros };
 }
 
 /**
- * The DNS lookups of an SPF value, with the ones of the domains it includes or redirects to. spfOf(domain) answers
- * the SPF value of a domain served here, null for one served here without SPF, or undefined for one elsewhere (not
- * looked up: it counts as 1, and the count is "at least"). Returns { lookups, exact, missing: [domains] }.
+ * The DNS lookups of an SPF value, with the ones of the domains it includes or redirects to, counted as a receiver
+ * evaluates them: a domain included twice counts twice, and a loop runs into the limit. spfOf(domain) answers the SPF
+ * value of a domain served here (and readable by the one who asks), null for one served here without SPF, or
+ * undefined for one that is not looked up (elsewhere, not readable, or the work of the request is used up): it counts
+ * as 1, and the count is "at least". The walk stops as soon as the limit is passed. Returns { lookups, exact,
+ * missing: [domains] }; exact is false when the count is a lower bound.
  */
 async function countLookups(value, spfOf) {
+    let total = 0;
     let exact = true;
     const missing = [];
-    const seen = new Set();
-    const walk = async (text, depth) => {
-        const { lookups, targets } = parseSpf(text);
-        let total = lookups;
-        if (depth >= LOOKUP_LIMIT) return total;
+    const walk = async (text) => {
+        const { lookups, targets, macros } = parseSpf(text);
+        total += lookups;
+        if (macros) exact = false;
         for (const target of targets) {
-            if (seen.has(target)) continue; // a loop, or the same domain twice: counted once
-            seen.add(target);
+            if (total > LOOKUP_LIMIT) {
+                exact = false; // over the limit already: the rest is not needed to say so
+                return;
+            }
             const found = await spfOf(target);
             if (found === undefined) exact = false;
-            else if (found === null) missing.push(target);
-            else total += await walk(found, depth + 1);
+            else if (found === null) { if (!missing.includes(target)) missing.push(target); }
+            else await walk(found);
         }
-        return total;
     };
-    const lookups = await walk(value, 0);
-    return { lookups, exact, missing };
+    await walk(value);
+    return { lookups: total, exact, missing };
 }
 
 /** The problems of the lookups found by countLookups */
@@ -219,7 +227,10 @@ function parseDkim(value) {
             if (der.length !== 32) bad(`p= is ${der.length} bytes: an ed25519 key is 32`);
         } else if (kind === 'rsa') {
             try {
-                bits = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' }).asymmetricKeyDetails?.modulusLength ?? null;
+                const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
+                // a public key of another algorithm parses as well: k=rsa needs an RSA key
+                if (key.asymmetricKeyType === 'rsa') bits = key.asymmetricKeyDetails?.modulusLength ?? null;
+                else bad(`p= is an ${key.asymmetricKeyType} key, k= says rsa`);
             } catch {
                 bad('p= is not an RSA public key');
             }

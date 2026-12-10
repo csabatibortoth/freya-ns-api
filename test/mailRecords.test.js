@@ -56,12 +56,22 @@ test('SPF: lookups are counted, with the included domains served here', async ()
     assert.equal(mail.parseSpf('v=spf1 a mx ptr exists:x.example include:a.example redirect=b.example ip4:192.0.2.1 exp=e.example').lookups, 6);
     const here = {
         'a.example': 'v=spf1 include:b.example include:c.example mx -all', // 3
-        'b.example': 'v=spf1 a mx include:a.example -all', // 3 (a.example again: a loop, counted once)
+        'b.example': 'v=spf1 a mx -all', // 2
         'c.example': 'v=spf1 ip4:192.0.2.0/24 -all', // 0
+        'twice.example': 'v=spf1 include:b.example include:b.example -all', // 2 + 2 + 2: counted each time, as receivers do
+        'loop.example': 'v=spf1 mx include:loop.example -all', // runs into the limit
         'none.example': null, // served here, no SPF
     };
-    const spfOf = async (domain) => here[domain];
-    assert.deepEqual(await mail.countLookups('v=spf1 include:a.example -all', spfOf), { lookups: 7, exact: true, missing: [] });
+    let asked = 0;
+    const spfOf = async (domain) => { asked += 1; return here[domain]; };
+    assert.deepEqual(await mail.countLookups('v=spf1 include:a.example -all', spfOf), { lookups: 6, exact: true, missing: [] });
+    assert.deepEqual(await mail.countLookups('v=spf1 include:twice.example -all', spfOf), { lookups: 7, exact: true, missing: [] });
+    asked = 0;
+    const loop = await mail.countLookups('v=spf1 include:loop.example -all', spfOf);
+    assert.deepEqual([loop.lookups > 10, loop.exact], [true, false], 'over the limit: a lower bound');
+    assert.ok(asked <= 11, `the walk stops at the limit (${asked} asked)`);
+    assert.deepEqual(await mail.countLookups('v=spf1 include:%{d}._spf.a.example -all', spfOf), { lookups: 1, exact: false, missing: [] }, 'a macro: not exact');
+    assert.deepEqual(await mail.countLookups('v=spf1 redirect=%{d}.x.example', spfOf), { lookups: 1, exact: false, missing: [] });
     assert.deepEqual(await mail.countLookups('v=spf1 include:outside.example mx -all', spfOf), { lookups: 2, exact: false, missing: [] });
     assert.deepEqual(await mail.countLookups('v=spf1 include:none.example -all', spfOf), { lookups: 1, exact: true, missing: ['none.example'] });
     const eleven = `v=spf1 ${Array.from({ length: 11 }, (_, i) => `include:s${i}.outside.example`).join(' ')} -all`;
@@ -96,6 +106,9 @@ test('DKIM: keys, their size and their place', () => {
     assert.deepEqual(dkimCodes('v=DKIM1; k=ed25519; p=11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo='), []);
     assert.deepEqual(dkimCodes('v=DKIM1; k=ed25519; p=QUJD'), ['dkim-syntax']);
     assert.deepEqual(dkimCodes('v=DKIM1; k=dsa; p=QUJD'), ['dkim-syntax']);
+    const ec = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    assert.deepEqual(dkimCodes(`v=DKIM1; k=rsa; p=${ec}`), ['dkim-syntax'], 'a public key of another algorithm is not RSA');
+    assert.match(mail.parseDkim(`v=DKIM1; p=${ec}`).problems[0].message, /an ec key, k= says rsa/);
     assert.deepEqual(dkimCodes('k=rsa; v=DKIM1; p='), ['dkim-revoked', 'dkim-syntax']);
     assert.deepEqual(dkimCodes(`v=DKIM1; t=y; p=${rsaKey(2048)}`), ['dkim-testing']);
     assert.equal(mail.parseDkim(`p=${rsaKey(2048)}`).bits, 2048);

@@ -1,6 +1,6 @@
 const express = require('express');
 
-const { requireCan, rightsOn, signedIn } = require('../services/authService/access');
+const { can, requireCan, rightsOn, signedIn } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
 const ptrService = require('../services/dnsService/ptrService');
@@ -13,6 +13,8 @@ const config = require('../config/config');
 
 // Signing in is enforced for the whole API in app.js.
 const router = express.Router();
+// The zones the one who asks may read: the zone checks follow SPF includes only into those (AES-41)
+const readable = (req) => ({ canRead: (zoneId) => can(req.user, 'zone.read', zoneId) });
 // Every signed-in user may read the zones and records; only these roles may change them.
 
 // checks=true: every zone of the page carries the number of its problems (AES-32)
@@ -20,7 +22,7 @@ router.get('/', signedIn, async (req, res) => {
     const result = await zoneService.listZones(req.query, req.user);
     if (req.query.checks === 'true') {
         // the whole page at once: three queries, whatever the number of zones and name servers
-        const problems = await zoneChecks.checkZones(result.items.map((zone) => ({ _id: zone.id, name: zone.name, soa: zone.soa })));
+        const problems = await zoneChecks.checkZones(result.items.map((zone) => ({ _id: zone.id, name: zone.name, soa: zone.soa })), readable(req));
         for (const zone of result.items) zone.problems = problems.get(String(zone.id)).length;
     }
     res.json(result);
@@ -60,7 +62,7 @@ router.get('/:zoneId', requireCan('zone.read'), async (req, res) => {
 // The hygiene of the zone: no NS record, a name server without an address (AES-32)
 router.get('/:zoneId/checks', requireCan('zone.read'), async (req, res) => {
     const zone = await zoneService.findZone(req.params.zoneId);
-    res.json({ items: await zoneChecks.checkZone(zone) });
+    res.json({ items: await zoneChecks.checkZone(zone, readable(req)) });
 });
 
 router.patch('/:zoneId', audited('zone.update', { kind: 'zone', param: 'zoneId' }), requireCan('zone.edit'), async (req, res) => {
@@ -126,11 +128,11 @@ router.post('/:zoneId/records/template', auditTemplate, requireCan('zone.edit'),
     res.json(await recordTemplates.applyTemplate(req.params.zoneId, req.body, req.query, req.user));
 });
 
-// A TXT value checked before it is saved (AES-41): SPF, DMARC, DKIM. ?name=&value=&id= (id: the record being edited).
-// Before /records/:recordId, which would take mail-check for an id.
-router.get('/:zoneId/records/mail-check', requireCan('zone.read'), async (req, res) => {
+// A TXT value checked before it is saved (AES-41): SPF, DMARC, DKIM. { name, value, id } (id: the record being edited).
+// POST: a draft value is not put in a URL (nor in the access log); it changes nothing, so it is not audited.
+router.post('/:zoneId/records/mail-check', requireCan('zone.read'), async (req, res) => {
     const zone = await zoneService.findZone(req.params.zoneId);
-    res.json(await zoneChecks.checkMailValue(zone, req.query));
+    res.json(await zoneChecks.checkMailValue(zone, req.body ?? {}, readable(req)));
 });
 
 router.get('/:zoneId/records/:recordId', requireCan('zone.read'), async (req, res) => {

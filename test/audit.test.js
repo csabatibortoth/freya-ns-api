@@ -106,6 +106,7 @@ test('route inventory: every route that changes something is audited, and checks
         ['POST /queries', 'query reports of the name server'],
         ['POST /test', 'a dry run against the staging authority'],
         ['POST /update', 'acme-dns: the proof of a challenge, by a credential; logged, not a change of the configuration'],
+        ['POST /:zoneId/records/mail-check', 'a check of a draft TXT value (AES-41): changes nothing; POST keeps the value out of URLs'],
     ]);
     const routes = routesOf(createApp());
     const changing = routes.filter((route) => !['GET', 'HEAD', 'OPTIONS'].includes(route.method));

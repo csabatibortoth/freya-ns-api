@@ -1071,15 +1071,18 @@ const paths = {
     },
     '/zones/{zoneId}/records/mail-check': {
         parameters: [ZONE_ID],
-        get: {
+        post: {
             tags: ['Zone records'],
             summary: 'Check an SPF, DMARC or DKIM value before it is saved',
-            description: 'The problems of one TXT value at a name of the zone, with the codes of the zone checks; `spf-multiple` and `dmarc-multiple` count the records of the zone at that name, without the record `id` (the one being edited). Other TXT values have kind null and no problems. Needs the right to read the zone.',
-            parameters: [
-                { name: 'name', in: 'query', schema: { type: 'string' }, description: 'The name as in a record: relative to the zone, @, or absolute with a dot at the end' },
-                { name: 'value', in: 'query', required: true, schema: { type: 'string' } },
-                { name: 'id', in: 'query', schema: { type: 'string' }, description: 'The record being edited' },
-            ],
+            description: 'The problems of one TXT value at a name of the zone, with the codes of the zone checks; `spf-multiple` and `dmarc-multiple` count the records of the zone at that name, without the record `id` (the one being edited). Other TXT values have kind null and no problems. Needs the right to read the zone. A POST, so that a draft value is not in a URL; it changes nothing. SPF includes are followed only into zones the caller may read, within a limit of work per request; beyond that, and for macros, `exact` is false.',
+            requestBody: {
+                required: true,
+                content: { 'application/json': { schema: { type: 'object', required: ['value'], properties: {
+                    name: { type: 'string', description: 'The name as in a record: relative to the zone, @, or absolute with a dot at the end' },
+                    value: { type: 'string' },
+                    id: { type: 'string', description: 'The record being edited' },
+                } } } },
+            },
             responses: responses({
                 200: ok('The checks of the value', {
                     type: 'object',

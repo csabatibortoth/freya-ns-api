@@ -212,7 +212,7 @@ withDb('mail: SPF lookups follow the includes into zones of this server; one ser
 
 withDb('mail-check: one value before it is saved; the record being edited is not a second one; read rights', async () => {
     const id = await zone('mail3.example', 'ns.outside.example');
-    const check = (query, token = admin) => call(token, 'GET', `/zones/${id}/records/mail-check?${new URLSearchParams(query)}`);
+    const check = (body, token = admin) => call(token, 'POST', `/zones/${id}/records/mail-check`, body);
     let res = await check({ name: '@', value: 'v=spf1 mx ~all' });
     assert.equal(res.status, 200);
     assert.deepEqual(res.body, { kind: 'spf', name: 'mail3.example', problems: [], lookups: { lookups: 1, exact: true } });
@@ -230,5 +230,51 @@ withDb('mail-check: one value before it is saved; the record being edited is not
     res = await check({ name: 'www.other.example.', value: 'v=spf1 -all' });
     assert.equal(res.status, 400, 'a name outside the zone');
     assert.equal((await check({ name: '@' })).status, 400, 'no value');
+    assert.equal((await call(admin, 'GET', `/zones/${id}/records/mail-check?name=%40&value=v%3Dspf1`)).status, 404, 'not a GET: a draft value never goes in a URL');
     assert.ok([403, 404].includes((await check({ name: '@', value: 'v=spf1 -all' }, reader)).status), 'no rights on the zone');
+});
+
+withDb('mail: SPF includes are followed only into zones the caller may read (live check, zone checks, zone list)', async () => {
+    const open = await zone('open-mail.example', 'ns.outside.example');
+    const hidden = await zone('hidden-mail.example', 'ns.outside.example');
+    // hidden: 11 lookups, and a name without SPF
+    await txt(hidden, '_spf', `v=spf1 ${Array.from({ length: 11 }, (_, i) => `a:h${i}.hidden-mail.example`).join(' ')} -all`);
+    await txt(open, 'open-mail.example', 'v=spf1 include:nospf.hidden-mail.example include:_spf.hidden-mail.example -all'); // the walk stops past 10: the one without SPF first
+    const user = await call(admin, 'POST', '/users', { username: 'carol', email: 'carol@example.com', password: 'carol-password-1', role: 'reader', zones: [{ zone: open, rights: 'read' }] });
+    assert.equal(user.status, 201, JSON.stringify(user.body));
+    const carol = (await (await fetch(`${base}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username: 'carol', password: 'carol-password-1' }) })).json()).token;
+    const mailOf = async (token) => (await call(token, 'GET', `/zones/${open}/checks`)).body.items.map((item) => item.code).filter((code) => /^spf-/.test(code)).sort();
+
+    assert.deepEqual(await mailOf(admin), ['spf-include-none', 'spf-lookups'], 'the admin reads both zones');
+    assert.deepEqual(await mailOf(carol), [], 'carol: the hidden zone is like one elsewhere, nothing of it is told');
+    const value = 'v=spf1 include:nospf.hidden-mail.example include:_spf.hidden-mail.example -all';
+    const live = async (token) => (await call(token, 'POST', `/zones/${open}/records/mail-check`, { name: '@', value: `${value} ` })).body;
+    assert.deepEqual((await live(admin)).problems.map((item) => item.code).sort(), ['spf-include-none', 'spf-lookups', 'spf-multiple']);
+    const carolLive = await live(carol);
+    assert.deepEqual(carolLive.problems.map((item) => item.code), ['spf-multiple']);
+    assert.deepEqual(carolLive.lookups, { lookups: 2, exact: false });
+    const listed = async (token) => (await call(token, 'GET', '/zones?checks=true&q=open-mail')).body.items.find((item) => item.name === 'open-mail.example').problems;
+    assert.ok((await listed(admin)) > (await listed(carol)), 'the list counts the same way');
+});
+
+withDb('mail: the SPF reads of one request are limited; the rest counts as "at least"', async () => {
+    const SPF_FETCHES = 50;
+    const ids = [];
+    for (let i = 0; i < 12; i++) ids.push(await zone(`budget${String(i).padStart(2, '0')}.example`, 'ns.outside.example'));
+    // every zone includes 10 domains of its own, all served here: 120 different domains
+    for (const [i, id] of ids.entries()) {
+        await txt(id, `budget${String(i).padStart(2, '0')}.example`, `v=spf1 ${Array.from({ length: 10 }, (_, j) => `include:s${j}.budget${String(i).padStart(2, '0')}.example`).join(' ')} -all`);
+    }
+    let queries = 0;
+    mongoose.set('debug', (collection) => { if (collection === 'records' || collection === 'zones') queries++; });
+    let list;
+    try {
+        list = await call(admin, 'GET', '/zones?checks=true&q=budget&limit=100');
+    } finally {
+        mongoose.set('debug', false);
+    }
+    assert.equal(list.status, 200);
+    assert.equal(list.body.items.length, 12);
+    // the list and the other checks (at most 12, see above) and two reads for each of at most SPF_FETCHES domains
+    assert.ok(queries <= 12 + 2 * SPF_FETCHES, `${queries} queries`);
 });
