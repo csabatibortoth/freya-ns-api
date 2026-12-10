@@ -228,27 +228,74 @@ withDb('a zone that fails does not hold up another: its end is done and its seri
     assert.equal(result.failed, 1);
     assert.equal((await Record.findById(good.id).lean()).active, false, 'the other zone: switched off');
     assert.ok(await otherSerial() > before, 'and its serial raised');
-    if (replicaSet) {
-        // the failed zone's transaction was rolled back: still due, done by the next run
-        assert.ok((await Record.findById(bad.id).lean()).activeUntil, 'still planned');
-        assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 1);
-        assert.equal((await Record.findById(bad.id).lean()).active, false);
-    }
+    // the serial comes before the switches: nothing of the failed zone was switched, it is still due (with or without
+    // a transaction) and done by the next run
+    assert.ok((await Record.findById(bad.id).lean()).activeUntil, 'still planned');
+    assert.equal((await Record.findById(bad.id).lean()).active, true);
+    const serialBefore = await serial();
+    assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 1);
+    assert.equal((await Record.findById(bad.id).lean()).active, false);
+    assert.ok(await serial() > serialBefore);
 });
 
-withDb('one run does at most MAX_PER_RUN records, the ends first and the oldest first', async () => {
-    assert.equal(schedule.MAX_PER_RUN, 500);
+withDb('one run does at most PER_ZONE records of a zone, the oldest first; the rest come next', async () => {
+    assert.equal(schedule.PER_ZONE, 50);
+    const own = (await call('POST', '/zones', { name: 'many-plan.example', soa: { host: 'ns1.many-plan.example' } })).body;
     const due = new Date(Date.now() - 60000);
-    const docs = Array.from({ length: 510 }, (_, index) => ({
-        zone: new mongoose.Types.ObjectId(zoneId), name: `bulk${index}.plan.example`, type: 'A', data: { target: `198.51.100.${index % 250}` },
+    await Record.collection.insertMany(Array.from({ length: 60 }, (_, index) => ({
+        zone: new mongoose.Types.ObjectId(own.id), name: `bulk${index}.many-plan.example`, type: 'A', data: { target: `198.51.100.${index}` },
         ttl: null, active: true, transient: false, activeFrom: null, activeUntil: new Date(due.getTime() - index * 1000), createdAt: due, updatedAt: due,
-    }));
-    await Record.collection.insertMany(docs);
-    const first = await schedule.applyDue(new Date());
-    assert.equal(first.count, 500);
-    const left = await Record.find({ name: /^bulk\d+\.plan\.example$/, activeUntil: { $ne: null } }).select('name').lean();
-    assert.deepEqual(left.map((doc) => doc.name).sort(), ['bulk0.plan.example', 'bulk1.plan.example', 'bulk2.plan.example', 'bulk3.plan.example', 'bulk4.plan.example', 'bulk5.plan.example', 'bulk6.plan.example', 'bulk7.plan.example', 'bulk8.plan.example', 'bulk9.plan.example'], 'the 10 newest wait');
-    assert.equal((await schedule.applyDue(new Date())).count, 10);
+    })));
+    const left = async () => (await Record.find({ zone: new mongoose.Types.ObjectId(own.id), activeUntil: { $ne: null } }).select('name').lean()).map((doc) => doc.name);
+    await schedule.applyDue(new Date());
+    assert.deepEqual((await left()).sort(), Array.from({ length: 10 }, (_, index) => `bulk${index}.many-plan.example`).sort(), 'the 10 newest wait');
+    await schedule.applyDue(new Date());
+    assert.deepEqual(await left(), []);
+});
+
+withDb('a record moved to another zone meanwhile is not switched with the old zone; it is done later in its new zone', async () => {
+    const from = (await call('POST', '/zones', { name: 'move-plan.example', soa: { host: 'ns1.move-plan.example' } })).body;
+    const to = (await call('POST', '/zones', { name: 'sub.move-plan.example', soa: { host: 'ns1.move-plan.example' } })).body;
+    const record = (await call('POST', `/zones/${from.id}/records`, { name: 'x.sub', type: 'A', data: { target: '192.0.2.50' }, activeUntil: later(5) })).body;
+    const seen = await Record.findById(record.id).select('zone name type activeFrom activeUntil').lean();
+    const moved = await call('POST', `/zones/${from.id}/records/bulk`, { ids: [record.id], action: 'move', zone: to.id });
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    const at = new Date(Date.now() + 10 * 60000);
+    assert.deepEqual(await schedule.applyRecord(seen, at), { on: false, off: false }, 'not in that zone any more');
+    assert.equal((await Record.findById(record.id).lean()).active, true);
+    const toSerial = async () => (await Zone.findById(to.id).lean()).soa.serial;
+    const before = await toSerial();
+    await schedule.applyDue(at);
+    assert.equal((await Record.findById(record.id).lean()).active, false, 'done in the new zone');
+    assert.ok(await toSerial() > before, 'whose serial is raised');
+});
+
+withDb('a zone that keeps failing goes after the others: it can not hold up the zones of a full run', async () => {
+    assert.equal(schedule.MAX_ZONES, 20);
+    const at = new Date(Date.now() + 10 * 60000);
+    await schedule.applyDue(at); // nothing else due
+    const bad = (await call('POST', '/zones', { name: 'bad-plan.example', soa: { host: 'ns1.bad-plan.example' } })).body;
+    await call('POST', `/zones/${bad.id}/records`, { name: 'x', type: 'A', data: { target: '192.0.2.60' }, activeUntil: later(1) });
+    const original = zoneService.bumpSerial;
+    zoneService.bumpSerial = async (id) => {
+        if (String(id) === bad.id) throw new Error('injected failure');
+        return original(id);
+    };
+    try {
+        assert.equal((await schedule.applyDue(at)).failed, 1);
+        // now 20 other zones are due too, all later than the failing one
+        const good = [];
+        for (let index = 0; index < 20; index++) {
+            const zone = (await call('POST', '/zones', { name: `z${index}-plan.example`, soa: { host: `ns1.z${index}-plan.example` } })).body;
+            good.push((await call('POST', `/zones/${zone.id}/records`, { name: 'x', type: 'A', data: { target: '192.0.2.61' }, activeUntil: later(2) })).body.id);
+        }
+        const result = await schedule.applyDue(at);
+        assert.deepEqual(result, { count: 20, failed: 0 }, 'the failing zone is left for last, past the limit');
+        assert.equal(await Record.countDocuments({ _id: { $in: good }, active: false }), 20);
+    } finally {
+        zoneService.bumpSerial = original;
+    }
+    assert.equal((await schedule.applyDue(at)).count, 1, 'and done when it works again');
 });
 
 withDb('dynamic DNS and a plan exclude each other on an address RRset, both ways', async (t) => {

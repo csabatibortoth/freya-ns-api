@@ -1357,8 +1357,10 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
   Every minute the server does what is due, zone by zone, as a change of the zone: under the zone guard, the serial
   raised once (the secondaries follow), audited as `record.schedule` by the server. The time is cleared when it is
   done; a server that was down does it when it is back. Each switch is done only while the record still has the time
-  that was read, so an edit meanwhile wins; a zone that fails is left for the next run (the others go on); one run does
-  at most 500 records, the ends first and the oldest first. Switching a record on by hand cancels a start still to come.
+  that was read and is still in that zone, so an edit or a move meanwhile wins; the serial is raised before the
+  switches, so a failure leaves the times for the next run. One run does at most 20 zones (due the longest first) and 50
+  records of each (the ends first); a zone that failed goes after the others. Switching a record on by hand cancels a
+  start still to come.
   Dynamic DNS and a plan exclude each other on an address RRset (409 both ways). A backup keeps the plan; a time that
   passed since is done on restore. An embedding server starts `recordScheduleService.startSchedule()` with the others.
 - **A low TTL kept for long** (AES-42): the zone checks report `ttl-low`, a record with a TTL of its own under 300 s
