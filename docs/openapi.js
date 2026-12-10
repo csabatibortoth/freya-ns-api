@@ -116,6 +116,8 @@ const recordInput = (name, required) => ({
         data: RECORD_DATA,
         ttl: { ...TTL, nullable: true, description: 'In seconds; `null` for the default' },
         active: { type: 'boolean', default: true },
+        activeFrom: { type: 'string', format: 'date-time', nullable: true, description: 'Switch the record on at this time (AES-42): with its offset or Z, in the future; until then it is off, and `active: true` switches it on now and cancels the start. `null`: nothing planned. Done within a minute, as a change of the zone (the serial rises), then cleared. 409 for an A or AAAA record that dynamic DNS updates' },
+        activeUntil: { type: 'string', format: 'date-time', nullable: true, description: 'Switch the record off at this time; after `activeFrom` when both are given. A time sent back unchanged is kept' },
         ...(required ? {
             ptr: {
                 type: 'boolean',
@@ -355,6 +357,8 @@ const schemas = {
             ttl: { ...TTL, nullable: true },
             data: RECORD_DATA,
             active: { type: 'boolean' },
+            activeFrom: { type: 'string', format: 'date-time', nullable: true, description: 'Planned: switched on at this time' },
+            activeUntil: { type: 'string', format: 'date-time', nullable: true, description: 'Planned: switched off at this time' },
             ...TIMESTAMPS,
         },
     },
@@ -1046,7 +1050,7 @@ const paths = {
             tags: ['Zones'],
             summary: 'The hygiene checks of a zone',
             description:
-                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address). The TXT records of mail (SPF, DMARC, DKIM): `spf-multiple`, `dmarc-multiple`, `spf-syntax`, `spf-all-pass` (+all), `spf-all-neutral`, `spf-no-all`, `spf-after-all`, `spf-redirect-ignored`, `spf-ptr`, `spf-lookups` (more than 10, following the includes into zones of this server), `spf-include-none`, `dmarc-syntax`, `dmarc-unknown-tag`, `dmarc-pct-zero`, `dmarc-misplaced`, `dkim-syntax`, `dkim-revoked`, `dkim-weak-key` (under 2048 bits), `dkim-testing`, `dkim-misplaced`.',
+                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address). The TXT records of mail (SPF, DMARC, DKIM): `spf-multiple`, `dmarc-multiple`, `spf-syntax`, `spf-all-pass` (+all), `spf-all-neutral`, `spf-no-all`, `spf-after-all`, `spf-redirect-ignored`, `spf-ptr`, `spf-lookups` (more than 10, following the includes into zones of this server), `spf-include-none`, `dmarc-syntax`, `dmarc-unknown-tag`, `dmarc-pct-zero`, `dmarc-misplaced`, `dkim-syntax`, `dkim-revoked`, `dkim-weak-key` (under 2048 bits), `dkim-testing`, `dkim-misplaced`. A TTL of its own under 300 s that has not changed for 7 days: `ttl-low`.',
             responses: responses({
                 200: ok('The problems', {
                     type: 'object',

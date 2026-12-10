@@ -44,7 +44,25 @@ function parseInclude(value) {
     return sections;
 }
 
-const exportRecord = ({ name, type, ttl, data, active }) => ({ name, type, ttl, data, active });
+const exportRecord = ({ name, type, ttl, data, active, activeFrom, activeUntil }) => ({
+    name, type, ttl, data, active,
+    // the schedule (AES-42), only when something is planned
+    ...(activeFrom ? { activeFrom: activeFrom.toISOString() } : {}), ...(activeUntil ? { activeUntil: activeUntil.toISOString() } : {}),
+});
+
+// The state and schedule of a record to restore (AES-42): a time that has passed since the backup was made is done as
+// the schedule would have done it (from: on, until: off), a later one is planned again.
+function restoredState(item) {
+    const state = pick(item, ['active']);
+    for (const field of ['activeFrom', 'activeUntil']) {
+        if (item[field] === undefined || item[field] === null) continue;
+        const at = dnsData.parseTime(item[field], field);
+        if (at.getTime() > Date.now()) state[field] = item[field];
+        else state.active = field === 'activeFrom';
+    }
+    // both passed: on, then off, as from comes before until; a start still to come: off until then (the record service)
+    return state;
+}
 
 async function exportZones() {
     const [zones, records] = await Promise.all([
@@ -236,12 +254,12 @@ class Import {
             this.planned.records.find((record) => String(record.zone) === String(zone ? zone._id : null) && record.name === name && record.type === type && isDeepStrictEqual(record.data, data)) ??
             (await Record.findOne({ zone: zone ? zone._id : null, name, type, data }));
         if (!found) {
-            const created = await recordService.createRecord(zoneId, { name, type, data, ...pick(item, ['ttl', 'active']) }, this.actor, this.options(inZone));
+            const created = await recordService.createRecord(zoneId, { name, type, data, ...pick(item, ['ttl']), ...restoredState(item) }, this.actor, this.options(inZone));
             if (this.dryRun) this.planned.records.push(created);
             return 'created';
         }
         if (!this.overwrite) return 'skipped';
-        await recordService.updateRecord(zoneId, found.id, { ttl: item.ttl ?? null, active: item.active ?? true }, this.actor, this.options(this.dryRun ? { ...inZone, doc: found } : {}));
+        await recordService.updateRecord(zoneId, found.id, { ttl: item.ttl ?? null, active: true, activeFrom: null, activeUntil: null, ...restoredState(item) }, this.actor, this.options(this.dryRun ? { ...inZone, doc: found } : {}));
         return 'updated';
     }
 

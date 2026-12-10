@@ -14,6 +14,10 @@ const recordSchema = new mongoose.Schema(
         data: { type: mongoose.Schema.Types.Mixed, required: true },
         // An inactive record is kept, but must not be served.
         active: { type: Boolean, default: true },
+        // A schedule (AES-42): at activeFrom the record is switched on, at activeUntil off (recordScheduleService, every
+        // minute, as a change of the zone). The time is cleared when it has been done; null: nothing planned.
+        activeFrom: { type: Date, default: null },
+        activeUntil: { type: Date, default: null },
         // A record the server made for itself (the challenge of Let's Encrypt): served, but hidden from the lists, the export
         // and the backup, and deleted when the server starts.
         transient: { type: Boolean, default: false },
@@ -25,6 +29,9 @@ const recordSchema = new mongoose.Schema(
 recordSchema.index({ zone: 1, name: 1, type: 1, data: 1 }, { unique: true });
 // The lookup a name server does to answer a query.
 recordSchema.index({ name: 1, type: 1 });
+// The records with something planned, for the schedule
+recordSchema.index({ activeFrom: 1 }, { partialFilterExpression: { activeFrom: { $type: 'date' } } });
+recordSchema.index({ activeUntil: 1 }, { partialFilterExpression: { activeUntil: { $type: 'date' } } });
 
 function toPublic(doc, ret) {
     ret.id = String(ret._id);

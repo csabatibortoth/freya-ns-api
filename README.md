@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.18.0. It is the administrative
+Management API for the Freya DNS server, version 2.19.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -639,7 +639,7 @@ Rules worth knowing:
 | POST | `/zones/import` | admin | Read a zone file (the body, as text) as a zone: `?origin=` names the zone for a file without `$ORIGIN`, `?existing=skip\|overwrite`, `?dryRun=true` is the preview. The report is that of `/backup/import`, with `zone`, `readRecords` and `problems` (`[{ line, message, skipped? }]`: what could not be read, or was left out on purpose). Since 2.16.0 |
 | POST | `/zones/reverse` | admin | Create the reverse zone of a network: `{ cidr, soa: { host, ... }, ttl?, active? }`. `192.168.1.0/24` makes `1.168.192.in-addr.arpa`, `2001:db8::/32` makes `8.b.d.0.1.0.0.2.ip6.arpa`. IPv4 follows the label borders (/8, /16, /24), IPv6 the hex digits (a multiple of 4 from /4 to /124); a network with host bits set, or between the borders (classless delegation, RFC 2317), answers 400 with the reason (since 2.17.0) |
 | POST | `/zones/:zoneId/records/mail-check` | signed in | One SPF, DMARC or DKIM value checked before it is saved, `{ name, value, id }` (a POST, so a draft value is not in a URL or the access log; it changes nothing): `{ kind, name, problems, lookups }` with the codes of the zone checks. `id` is the record being edited: it does not count as a second SPF or DMARC record. SPF includes are followed only into zones the caller may read |
-| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. **A and PTR agree** (since 2.17.0, only where both zones are on this server): `a-no-ptr` (an A or AAAA record whose address has no PTR record in a reverse zone of this server; the message names the PTR to add), `ptr-mismatch` (the PTR of the address names another host) and `ptr-no-address` (a PTR record names a host of a zone of this server that has no A or AAAA record with that address). **The TXT records of mail** (since 2.18.0): two SPF or two DMARC records at a name (`spf-multiple`, `dmarc-multiple`), the syntax of SPF, DMARC and DKIM, `+all`, more than 10 DNS lookups of SPF (`spf-lookups`, following the includes into zones of this server that the caller may read; others count 1, and the count is then "at least"), an included domain served here without SPF, a DKIM key under 2048 bits, DMARC or DKIM records where nobody reads them; the codes are in the API documentation. At most 5000 records are read for this per page of zones. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
+| GET | `/zones/:zoneId/checks` | signed in | The hygiene of the zone: no NS record (with the record that repairs it), a name server that is a CNAME, or that is in a zone of this server without an A or AAAA record in that zone (the most specific active zone that holds the name). Names outside the zones of this server are not looked up. **A and PTR agree** (since 2.17.0, only where both zones are on this server): `a-no-ptr` (an A or AAAA record whose address has no PTR record in a reverse zone of this server; the message names the PTR to add), `ptr-mismatch` (the PTR of the address names another host) and `ptr-no-address` (a PTR record names a host of a zone of this server that has no A or AAAA record with that address). **The TXT records of mail** (since 2.18.0): two SPF or two DMARC records at a name (`spf-multiple`, `dmarc-multiple`), the syntax of SPF, DMARC and DKIM, `+all`, more than 10 DNS lookups of SPF (`spf-lookups`, following the includes into zones of this server that the caller may read; others count 1, and the count is then "at least"), an included domain served here without SPF, a DKIM key under 2048 bits, DMARC or DKIM records where nobody reads them; the codes are in the API documentation. At most 5000 records are read for this per page of zones. **A low TTL kept for long** (since 2.19.0): `ttl-low`, a record with a TTL of its own under 300 s that has not changed for 7 days. There is no serial check: every change through the API raises the serial; only a zone created by restoring a backup keeps its exported serial, and transient ACME challenge records do not raise it |
 | PATCH | `/zones/:zoneId` | admin | Update `soa`, `ttl` or `active`. The fields of `soa` that are left out keep their value |
 | DELETE | `/zones/:zoneId` | admin | Delete a zone **and all of its records** |
 
@@ -707,6 +707,8 @@ meaning as for `GET /users`.
 | `data` | required | The value of the record; its fields depend on the type |
 | `ttl` | `null` | TTL in seconds; `null` means the TTL of the zone |
 | `active` | `true` | An inactive record is kept, but is not meant to be served |
+| `activeFrom` | `null` | Switch the record on at this time (since 2.19.0): an ISO 8601 date and time with its offset (`2026-12-18T17:00:00+01:00`) or `Z`, in the future. Until then the record is off; `active: true` (by hand, or the bulk *enable*) switches it on now and cancels the start. Refused (409) for an A or AAAA record that dynamic DNS updates, and dynamic DNS refuses a name whose records have a plan |
+| `activeUntil` | `null` | Switch the record off at this time ("this name points here until Friday"); after `activeFrom` when both are given |
 | `ptr` | `false` | Only when creating an A or AAAA record: `true` also creates the PTR record in the most specific active reverse zone of this server (since 2.17.0) |
 
 **The PTR record that comes with an address (since 2.17.0).** With `"ptr": true` the answer has a `ptr` field next to the record: `{ "created": true, "record": { ... } }`, or `{ "created": false, "reason": ... }` with `no-reverse-zone` (and `zone`, the reverse zone to create: the /24 of an IPv4 address, the /64 of an IPv6 address), `exists` (the same PTR is there), `other-ptr` (the address has a PTR of another name: it is left as it is, with its `target`), `read-only` (the reverse zone is a copy of another server's zone) or `failed`. The A or AAAA record is saved in any case; a refused PTR is never an error of the record. The same works for standalone records (`POST /records`).
@@ -1348,6 +1350,21 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 ```
 
 ## Release notes
+
+### 2.19.0
+
+- **Records on a schedule** (AES-42): `activeFrom` and `activeUntil` of a record switch it on and off at those times.
+  Every minute the server does what is due, zone by zone, as a change of the zone: under the zone guard, the serial
+  raised once (the secondaries follow), audited as `record.schedule` by the server. The time is cleared when it is
+  done; a server that was down does it when it is back. Each switch is done only while the record still has the time
+  that was read and is still in that zone, so an edit or a move meanwhile wins; the serial is raised before the
+  switches, so a failure leaves the times for the next run. One run does at most 20 zones (due the longest first) and 50
+  records of each (the ends first); a zone that failed goes after the others. Switching a record on by hand cancels a
+  start still to come.
+  Dynamic DNS and a plan exclude each other on an address RRset (409 both ways). A backup keeps the plan; a time that
+  passed since is done on restore. An embedding server starts `recordScheduleService.startSchedule()` with the others.
+- **A low TTL kept for long** (AES-42): the zone checks report `ttl-low`, a record with a TTL of its own under 300 s
+  that has not changed for 7 days.
 
 ### 2.18.0
 
