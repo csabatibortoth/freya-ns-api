@@ -14,14 +14,23 @@
 //   with that address.
 // The records read for this are capped (CAP per page of zones): a very large zone is checked in part, never slowly.
 //
+// The TXT records of mail (AES-41, the checks themselves are in mailRecords.js):
+// - spf-multiple / dmarc-multiple: two SPF records at one name, or two DMARC records: receivers fail or ignore them all.
+// - spf-*, dmarc-*, dkim-*: the value of one record (syntax, +all, a weak DKIM key, a DMARC or DKIM record where nobody
+//   reads it, ...).
+// - spf-lookups / spf-include-none: more than 10 DNS lookups, with the ones of the domains it includes when they are
+//   served here (others count 1, "at least"); an included domain served here without SPF.
+//
 // The serial needs no check: every change of a zone or its records through the API raises it (zoneService.bumpSerial).
 // The two exceptions keep it on purpose: a zone created by restoring a backup keeps the serial it was exported with
 // (it is the same zone, moved), and the transient TXT records of an ACME challenge do not raise it.
 //
 // checkZones answers a whole page of zones with three queries, whatever the number of zones and name servers.
+const mongoose = require('mongoose');
 const Record = require('../../model/mongoDB/recordModel');
 const Zone = require('../../model/mongoDB/zoneModel');
 const reverse = require('./reverse');
+const mail = require('./mailRecords');
 
 const ADDRESS_TYPES = ['A', 'AAAA'];
 const ACTIVE = { active: true, transient: { $ne: true } };
@@ -43,9 +52,10 @@ function servingZones(hosts, zones) {
 /**
  * The problems of each zone: Map(zone id -> [{ code, severity: 'error' | 'warning', name, message, repair }]). repair
  * is { record: { name, type, data } } when a record mends it as it is, { form: { name, type } } when an address is
- * needed first, or null. zones: [{ _id, name, soa: { host } }].
+ * needed first, or null. zones: [{ _id, name, soa: { host } }]. canRead(zoneId): may the one who asks read that zone
+ * (the SPF lookup count follows includes only into those); by default none.
  */
-async function checkZones(zones) {
+async function checkZones(zones, { canRead = () => false } = {}) {
     const result = new Map(zones.map((zone) => [String(zone._id), []]));
     if (!zones.length) return result;
 
@@ -111,7 +121,73 @@ async function checkZones(zones) {
         }
     }
     await checkAgreement(zones, result);
+    await checkMail(zones, result, canRead);
     return result;
+}
+
+const MAIL_VALUE = { $or: [{ 'data.target': mail.SPF_PREFIX }, { 'data.target': mail.DMARC_PREFIX }, { name: /(^|\.)_domainkey\./i }, { 'data.target': /^v=DKIM1\s*(;|$)/i }] };
+
+// The SPF values one request may read for the lookup count (the zone and its records: two reads each); the answers are
+// kept, so a domain included by many records costs once. What is left over counts as not looked up ("at least").
+const SPF_FETCHES = 50;
+
+/**
+ * The SPF value of a domain for the lookup count: undefined when no active zone here holds it, when the one who asks
+ * may not read that zone (canRead(zoneId); its records are not read, so nothing of it is told), or when the reads of
+ * the request are used up; null when it has none.
+ */
+function spfFinder(canRead) {
+    const cache = new Map();
+    let fetches = 0;
+    return async (domain) => {
+        if (cache.has(domain)) return cache.get(domain);
+        if (fetches >= SPF_FETCHES) return undefined; // not kept: a later domain may be in the cache
+        fetches += 1;
+        const candidates = await Zone.find({ name: { $in: suffixes(domain) }, active: true }).select('_id name').lean();
+        const zone = servingZones([domain], candidates).get(domain);
+        let found;
+        if (zone && canRead(zone._id)) {
+            const records = await Record.find({ zone: zone._id, name: domain, type: 'TXT', 'data.target': mail.SPF_PREFIX, ...ACTIVE }).select('data').limit(2).lean();
+            found = records.length === 1 ? records[0].data.target : null; // two: an error of its own (spf-multiple there)
+        }
+        cache.set(domain, found);
+        return found;
+    };
+}
+
+async function checkMail(zones, result, canRead) {
+    const records = await Record.find({ zone: { $in: zones.map((zone) => zone._id) }, type: 'TXT', ...ACTIVE, ...MAIL_VALUE })
+        .select('zone name data').limit(CAP).lean();
+    const spfOf = spfFinder(canRead); // one budget for the whole page
+    const byName = new Map(); // zone id + name -> { spf: n, dmarc: n }
+    for (const record of records) {
+        const problems = result.get(String(record.zone));
+        const value = record.data?.target ?? '';
+        const checked = mail.checkValue(record.name, value);
+        const found = [...checked.problems];
+        if (checked.kind === 'spf') found.push(...mail.lookupProblems(await mail.countLookups(value, spfOf)));
+        for (const item of found) problems.push({ ...item, name: record.name, message: `${record.name}: ${item.message}`, repair: null });
+        if (checked.kind === 'spf' || checked.kind === 'dmarc') {
+            const key = `${record.zone} ${record.name}`;
+            const counts = byName.get(key) ?? { zone: String(record.zone), name: record.name, spf: 0, dmarc: 0 };
+            counts[checked.kind] += 1;
+            byName.set(key, counts);
+        }
+    }
+    for (const { zone, name, spf, dmarc } of byName.values()) {
+        if (spf > 1) {
+            result.get(zone).push({
+                code: 'spf-multiple', severity: 'error', name, repair: null,
+                message: `${name} has ${spf} SPF records: receivers fail every mail (permerror). Merge them into one.`,
+            });
+        }
+        if (dmarc > 1) {
+            result.get(zone).push({
+                code: 'dmarc-multiple', severity: 'error', name, repair: null,
+                message: `${name} has ${dmarc} DMARC records: receivers ignore all of them. Keep one.`,
+            });
+        }
+    }
 }
 
 const CAP = 5000;
@@ -193,8 +269,40 @@ async function checkAgreement(zones, result) {
     }
 }
 
-async function checkZone(zone) {
-    return (await checkZones([zone])).get(String(zone._id));
+/**
+ * One TXT value before it is saved (the record editor of AES-41): { kind: 'spf' | 'dmarc' | 'dkim' | null, problems,
+ * lookups: { lookups, exact } for SPF }. name as typed (relative to the zone, @ or absolute); id: the record being
+ * edited, which does not count as a second SPF or DMARC record.
+ */
+async function checkMailValue(zone, { name, value, id } = {}, { canRead = () => false } = {}) {
+    const dnsData = require('./dnsData');
+    if (typeof value !== 'string' || value.length > 65535) throw dnsData.invalid({ value: 'value must be a text of at most 65535 bytes' });
+    const owner = dnsData.parseOwnerName(typeof name === 'string' && name.trim() ? name : '@', zone.name);
+    const checked = mail.checkValue(owner, value);
+    const problems = [...checked.problems];
+    let lookups = null;
+    if (checked.kind === 'spf') {
+        const counted = await mail.countLookups(value, spfFinder(canRead));
+        lookups = { lookups: counted.lookups, exact: counted.exact };
+        problems.push(...mail.lookupProblems(counted));
+    }
+    if (checked.kind === 'spf' || checked.kind === 'dmarc') {
+        const others = await Record.countDocuments({
+            zone: zone._id, name: owner, type: 'TXT', ...ACTIVE,
+            'data.target': checked.kind === 'spf' ? mail.SPF_PREFIX : mail.DMARC_PREFIX,
+            ...(id && mongoose.isValidObjectId(id) ? { _id: { $ne: id } } : {}),
+        });
+        if (others) {
+            problems.push(checked.kind === 'spf'
+                ? { code: 'spf-multiple', severity: 'error', message: `${owner} has an SPF record already: two make receivers fail every mail (permerror). Merge them into one.` }
+                : { code: 'dmarc-multiple', severity: 'error', message: `${owner} has a DMARC record already: with two, receivers ignore both. Keep one.` });
+        }
+    }
+    return { kind: checked.kind, name: owner, problems, lookups };
 }
 
-module.exports = { checkZone, checkZones };
+async function checkZone(zone, options) {
+    return (await checkZones([zone], options)).get(String(zone._id));
+}
+
+module.exports = { checkZone, checkZones, checkMailValue };

@@ -719,6 +719,41 @@ function recordPaths(base, tag, parameters, schemaPrefix, what) {
                 responses: responses({ 201: ok('The created record', ref('Record')) }, 400, 403, 404, 409),
             },
         },
+        [`${base}/bulk`]: {
+            parameters,
+            post: {
+                tags: [tag],
+                summary: `Bulk work on selected ${what} (AES-40)`,
+                description: `${WRITERS} \`action\`: \`ttl\` (with \`ttl\`, null for the TTL of the zone), \`enable\`, \`disable\`, \`delete\`, or \`move\` `
+                    + '(with `zone`: the id of a zone you may change; every name must be inside it). 1 to 500 `ids`, each once. Every check runs first: one record '
+                    + 'that is not here (404), a name outside the target zone (400) or a record that is already in the target zone (409) refuses the whole request, '
+                    + 'and nothing is changed. `dryRun: true` runs the checks only. The serial of each changed zone is raised once.',
+                requestBody: body({
+                    type: 'object',
+                    required: ['ids', 'action'],
+                    additionalProperties: false,
+                    properties: {
+                        ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 500 },
+                        action: { type: 'string', enum: ['ttl', 'enable', 'disable', 'delete', 'move'] },
+                        ttl: { type: ['integer', 'null'] },
+                        zone: { type: 'string', description: 'move: the id of the target zone' },
+                        dryRun: { type: 'boolean' },
+                    },
+                }),
+                responses: responses({
+                    200: ok('What was (or, with dryRun, would be) changed', {
+                        type: 'object',
+                        properties: {
+                            action: { type: 'string' },
+                            count: { type: 'integer' },
+                            names: { type: 'array', items: { type: 'string' }, description: 'the first 20, as "name (TYPE)"' },
+                            zone: { type: 'string', description: 'move: the name of the target zone' },
+                            dryRun: { type: 'boolean' },
+                        },
+                    }),
+                }, 400, 403, 404, 409),
+            },
+        },
         [`${base}/{recordId}`]: {
             parameters: [...parameters, RECORD_ID],
             get: {
@@ -1011,7 +1046,7 @@ const paths = {
             tags: ['Zones'],
             summary: 'The hygiene checks of a zone',
             description:
-                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address).',
+                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address). The TXT records of mail (SPF, DMARC, DKIM): `spf-multiple`, `dmarc-multiple`, `spf-syntax`, `spf-all-pass` (+all), `spf-all-neutral`, `spf-no-all`, `spf-after-all`, `spf-redirect-ignored`, `spf-ptr`, `spf-lookups` (more than 10, following the includes into zones of this server), `spf-include-none`, `dmarc-syntax`, `dmarc-unknown-tag`, `dmarc-pct-zero`, `dmarc-misplaced`, `dkim-syntax`, `dkim-revoked`, `dkim-weak-key` (under 2048 bits), `dkim-testing`, `dkim-misplaced`.',
             responses: responses({
                 200: ok('The problems', {
                     type: 'object',
@@ -1032,6 +1067,33 @@ const paths = {
                     },
                 }),
             }, 404),
+        },
+    },
+    '/zones/{zoneId}/records/mail-check': {
+        parameters: [ZONE_ID],
+        post: {
+            tags: ['Zone records'],
+            summary: 'Check an SPF, DMARC or DKIM value before it is saved',
+            description: 'The problems of one TXT value at a name of the zone, with the codes of the zone checks; `spf-multiple` and `dmarc-multiple` count the records of the zone at that name, without the record `id` (the one being edited). Other TXT values have kind null and no problems. Needs the right to read the zone. A POST, so that a draft value is not in a URL; it changes nothing. SPF includes are followed only into zones the caller may read, within a limit of work per request; beyond that, and for macros, `exact` is false.',
+            requestBody: {
+                required: true,
+                content: { 'application/json': { schema: { type: 'object', required: ['value'], properties: {
+                    name: { type: 'string', description: 'The name as in a record: relative to the zone, @, or absolute with a dot at the end' },
+                    value: { type: 'string' },
+                    id: { type: 'string', description: 'The record being edited' },
+                } } } },
+            },
+            responses: responses({
+                200: ok('The checks of the value', {
+                    type: 'object',
+                    properties: {
+                        kind: { type: 'string', nullable: true, enum: ['spf', 'dmarc', 'dkim', null] },
+                        name: { type: 'string' },
+                        problems: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' }, severity: { type: 'string', enum: ['error', 'warning'] }, message: { type: 'string' } } } },
+                        lookups: { type: 'object', nullable: true, properties: { lookups: { type: 'integer' }, exact: { type: 'boolean', description: 'false: an include of a domain elsewhere counted as 1' } } },
+                    },
+                }),
+            }, 400, 404),
         },
     },
     ...recordPaths('/zones/{zoneId}/records', 'Zone records', [ZONE_ID], 'Zone', 'the records of a zone'),
@@ -1314,6 +1376,49 @@ const paths = {
             responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403),
         },
     },
+    '/zones/{zoneId}/records/import': {
+        post: {
+            tags: ['Export and import'],
+            summary: 'Import records into a zone from a CSV file (AES-40)',
+            description:
+                'Requires the right to change the zone. The body is the text of the file (comma or semicolon separated, RFC 4180 quotes). ' +
+                'The first row names the columns: `name`, `type` and `value` are needed, `ttl` and `active` may be there. The value is written as in a zone file ' +
+                '(`10 mail.example.com` for MX), but the names in it are full names (a final dot is allowed) and `@` is the zone; TXT text without quotes is taken as it is. ' +
+                'A ttl may be `3600` or `1h`; active is true or false. At most 5000 rows. A row that can not be read is listed in `problems` with its line, and the rest ' +
+                'is read. The records go through the checks of the import of the configuration, and the report is the same, with `zone`, `readRows` and `problems`.',
+            parameters: [
+                ZONE_ID,
+                queryParam('existing', { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' }, 'What happens to a record that is there already (same name, type and value): kept, or its ttl and active overwritten'),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'The preview: every check, the same report, nothing is written'),
+            ],
+            requestBody: { required: true, content: { 'text/csv': { schema: { type: 'string' }, example: 'name,type,value,ttl\nwww,A,192.0.2.10,3600\n@,MX,10 mail.example.com\n_dmarc,TXT,v=DMARC1; p=none\n' } } },
+            responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403, 404, 409),
+        },
+    },
+    '/zones/{zoneId}/records/template': {
+        post: {
+            tags: ['Zone records'],
+            summary: 'Add the records of a web or mail setup (AES-40)',
+            description:
+                'Requires the right to change the zone. `template: "web"` with `values: { ipv4?, ipv6?, www? }` (one address is needed): A/AAAA at the zone and www as a CNAME to it. ' +
+                '`template: "mail"` with `values: { host?, ipv4?, ipv6?, spf?, policy?, report?, dkimSelector?, dkimKey? }`: MX at the zone to host (default mail.<zone>), ' +
+                'its address when host is inside the zone, SPF (default `v=spf1 mx -all`), DMARC at `_dmarc` (policy none, quarantine or reject; reports to `report`), ' +
+                'and DKIM at `<dkimSelector>._domainkey` (both or neither). A zone that has a different SPF or DMARC record keeps it: the template\'s is left out and listed in `problems`. ' +
+                'The records go through the import of records: the same report, `existing` and `dryRun` (the preview), with `list` (the records of the template).',
+            parameters: [
+                ZONE_ID,
+                queryParam('existing', { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' }, 'What happens to a record that is there already'),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'The preview: every check, the same report, nothing is written'),
+            ],
+            requestBody: body({
+                type: 'object',
+                required: ['template'],
+                additionalProperties: false,
+                properties: { template: { type: 'string', enum: ['web', 'mail'] }, values: { type: 'object' } },
+            }),
+            responses: responses({ 200: ok('What was done, the records of the template and the problems', ref('ImportReport')) }, 400, 403, 404, 409),
+        },
+    },
     '/zones/{zoneId}/export': {
         get: {
             tags: ['Export and import'],
@@ -1421,6 +1526,20 @@ const paths = {
     '/acme-dns/accounts/{id}': {
         delete: { tags: ['Certificate'], summary: 'acme-dns: remove a credential and its records', description: 'Requires the `admin` role.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: responses({ 204: { description: 'Removed' } }, 403, 404) },
     },
+    '/dyndns/status': {
+        get: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: can it be used', description: 'Requires the `admin` role. `{ enabled, ready, reason }`: ready needs `FREYA_DYNDNS_ENABLED=true` and MongoDB as a replica set (transactions). 404 while it is off, as every `/dyndns` address. The update itself is `GET /nic/update` at the root of the server (not under /api): dyndns2, HTTP Basic with a credential below, HTTPS only; answers `good <ip>`, `nochg <ip>`, `badauth`, `notfqdn`, `nohost`, `numhost`, `abuse` (one change a minute), `badrequest` or `911`.', responses: responses({ 200: ok('`{ enabled, ready, reason }`', { type: 'object' }) }, 403) },
+    },
+    '/dyndns/credentials': {
+        get: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: the credentials', description: 'Requires the `admin` role. Query `zone` (an id) for those of one zone. No keys.', parameters: [queryParam('zone', { type: 'string' }, 'The id of a zone')], responses: responses({ 200: ok('`{ items: [{ id, zone, zoneName, name, types, username, label, allowfrom, validUntil, createdBy, createdAt, lastChangeAt, lastUsedAt }] }`', { type: 'object' }) }, 403) },
+        post: {
+            tags: ['Dynamic DNS'], summary: 'Dynamic DNS: enroll a name (make a credential)',
+            description: 'Requires the `admin` role. Body `{ zone, name, types: ["A"] | ["AAAA"] | ["A","AAAA"], label?, allowfrom?, validUntil? }`. The name must be inside the primary zone, not a wildcard, not at or below a delegation and not a CNAME (409). At most 50 per zone. The `key` is answered only this once; the client signs in with `username:key` (HTTP Basic). 409 also when MongoDB can not run transactions.',
+            responses: responses({ 201: ok('the credential, and `key`', { type: 'object' }) }, 400, 403, 404, 409),
+        },
+    },
+    '/dyndns/credentials/{id}': {
+        delete: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: revoke a credential', description: 'Requires the `admin` role. The records it set stay. An update that runs meanwhile does not commit.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: responses({ 204: { description: 'Revoked' } }, 403, 404) },
+    },
     '/certificate/caa': {
         get: {
             tags: ['Certificate'],
@@ -1498,6 +1617,7 @@ module.exports = {
         { name: 'Monitoring', description: 'The queries the name server answered, its clients, and its metrics' },
         { name: 'Export and import', description: 'Moving the configuration to another system' },
         { name: 'Certificate', description: "The certificate of HTTPS: from Let's Encrypt, or a custom one" },
+        { name: 'Dynamic DNS', description: 'dyndns2 updates (GET /nic/update) of the addresses of enrolled names, and their credentials' },
         { name: 'Audit', description: 'Who changed what, when and from where' },
     ],
     // Applies to every operation that does not say otherwise.

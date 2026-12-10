@@ -356,6 +356,28 @@ function toDocument(parsed) {
         }]);
 }
 
+/**
+ * The data of one record from its value written as in a zone file, for the CSV import of records (AES-40): "10
+ * mail.example.com" for an MX record. Unlike a zone file, the names are full names (a final dot is allowed, nothing is
+ * relative to the zone): as in the record form of Odin. TXT text without quotes is taken as it is, spaces and
+ * semicolons included; "\\# <length> <hex>" (RFC 3597) works for any type; "@" is the zone (zoneName). Throws an
+ * Error that says what is wrong.
+ */
+function dataFromValue(type, value, zoneName = null) {
+    const raw = String(value ?? '').trim();
+    if (!raw) throw new Error('the value is empty');
+    if (SIGNED_TYPES.has(type)) throw new Error(`${type} records are made by this server when the zone is signed`);
+    if (type === 'TXT' && !raw.startsWith('"')) return { target: raw };
+    const problems = [];
+    const parsed = entries(raw, problems);
+    if (problems.length) throw new Error(problems[0].message);
+    if (parsed.length !== 1) throw new Error('the value must be on one line');
+    const tokens = parsed[0].tokens.map((token) => (token === '@' && zoneName ? `${zoneName}.` : token));
+    if (tokens[0] === '\\#') return genericData(tokens);
+    if (type === 'DS') return dsData(tokens);
+    return dataOf(type, tokens, null);
+}
+
 ///--- Writing
 
 const absolute = (name) => (!name || name === '.' ? '.' : `${String(name).replace(/\.$/, '')}.`);
@@ -422,4 +444,4 @@ function format(zone, records) {
     return `${lines.join('\n')}\n`;
 }
 
-module.exports = { parse, toDocument, format, ttlOf };
+module.exports = { parse, toDocument, format, ttlOf, dataFromValue };

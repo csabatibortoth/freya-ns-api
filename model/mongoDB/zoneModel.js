@@ -5,6 +5,8 @@ const zoneSchema = new mongoose.Schema(
     {
         // Fully qualified, lower case, without the trailing dot.
         name: { type: String, required: true, unique: true },
+        // Raised by every guarded change of the records of the zone (AES-38, storageService): its claim. Not read.
+        writeGuard: { type: Number, select: false },
         // TTL of the records of the zone that do not set their own.
         ttl: { type: Number, default: 3600 },
         // An inactive zone is kept, but must not be served.

@@ -200,6 +200,19 @@ async function run(action, options, work, { details: resultDetails = () => undef
     return result;
 }
 
+/**
+ * A change made in a transaction (AES-38, dynamic DNS): its event is written in the same transaction, finished (ok),
+ * so the change and its event are committed together or not at all. Throws when it can not be written: the caller's
+ * transaction then fails, and nothing is changed.
+ */
+async function recordEvent({ action, actor, target = {}, ip = null, details }) {
+    const at = new Date();
+    await AuditEvent.create({
+        at, actor, action, outcome: 'ok', ip: address(ip), details, expiresAt: expiresAt(at),
+        target: { kind: target.kind ?? null, id: target.id ? short(String(target.id), 64) : null, name: target.name ? short(target.name) : null },
+    });
+}
+
 /** Counts one sign-in event of this minute: { own, all } - the counts of its address and of all addresses. */
 async function withinSignInLimits(ip, at) {
     const minute = Math.floor(at.getTime() / MINUTE);
@@ -288,4 +301,6 @@ async function listEvents(query = {}) {
     return findPage(AuditEvent, filter, parsePaging(query), { at: -1, _id: -1 }, toPublic);
 }
 
-module.exports = { audited, begin, run, recordSignIn, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };
+module.exports = {
+    recordEvent,
+    audited, begin, run, recordSignIn, sweep, startSchedule, listEvents, settled, describe, SIGN_IN_LIMITS, PENDING_FOR };

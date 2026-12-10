@@ -4,6 +4,7 @@ const HttpError = require('../httpError');
 const Record = require('../../model/mongoDB/recordModel');
 const zoneService = require('./zoneService');
 const zoneFile = require('./zoneFile');
+const csv = require('./csv');
 
 // { name, text }: the zone as a file
 async function exportZone(zoneId) {
@@ -24,4 +25,75 @@ async function importZone(source, query, actor) {
     return { ...report, zone: parsed.origin, readRecords: parsed.records.length, problems: parsed.problems };
 }
 
-module.exports = { exportZone, importZone };
+// The CSV import of records into a zone (AES-40). The first row names the columns: name, type and value are needed,
+// ttl and active may be there, in any order. The value is written as in a zone file ("10 mail.example.com" for MX),
+// with full names; a ttl may be "3600" or "1h"; active is true or false (yes/no, 1/0, on/off). A row that can not be
+// read is left out and listed in `problems` with its line; the others go through the import of records: the same
+// checks, existing ("skip" / "overwrite") and dry run as the zone file. At most MAX_CSV_ROWS rows.
+const MAX_CSV_ROWS = 5000;
+const COLUMNS = ['name', 'type', 'value', 'ttl', 'active'];
+const YES = new Set(['true', 'yes', '1', 'on']);
+const NO = new Set(['false', 'no', '0', 'off']);
+
+async function importRecordsCsv(zoneId, source, query, actor) {
+    if (typeof source !== 'string' || !source.trim()) throw new HttpError(400, 'The body must be the text of a CSV file');
+    const zone = await zoneService.findZone(zoneId);
+    zoneService.assertWritable(zone);
+    let parsed;
+    try {
+        parsed = csv.parse(source, { maxRows: MAX_CSV_ROWS + 1 });
+    } catch (err) {
+        throw new HttpError(400, `The file has ${err.message}: at most ${MAX_CSV_ROWS} records at a time`);
+    }
+    const [head, ...rows] = parsed.rows;
+    const problems = [...parsed.problems];
+    const columns = (head?.fields ?? []).map((field) => field.toLowerCase());
+    const missing = ['name', 'type', 'value'].filter((column) => !columns.includes(column));
+    if (missing.length) {
+        throw new HttpError(400, `The first row must name the columns; missing: ${missing.join(', ')} (allowed: ${COLUMNS.join(', ')})`);
+    }
+    columns.forEach((column, index) => {
+        if (!COLUMNS.includes(column)) problems.push({ line: head.line, message: `the column "${head.fields[index]}" is not known and is left out` });
+    });
+    const at = (row, column) => (columns.includes(column) ? row.fields[columns.indexOf(column)] ?? '' : '');
+
+    const items = [];
+    for (const row of rows) {
+        const fail = (message) => problems.push({ line: row.line, message });
+        const type = at(row, 'type').toUpperCase();
+        const name = at(row, 'name');
+        if (!name || !type) {
+            fail('the name and the type are needed');
+            continue;
+        }
+        let data;
+        try {
+            data = zoneFile.dataFromValue(type, at(row, 'value'), zone.name);
+        } catch (err) {
+            fail(`${type} ${name}: ${err.message}`);
+            continue;
+        }
+        const item = { line: row.line, name, type, data };
+        const ttl = at(row, 'ttl');
+        if (ttl) {
+            item.ttl = zoneFile.ttlOf(ttl);
+            if (item.ttl === null) {
+                fail(`${type} ${name}: the ttl must be a number of seconds (or like 1h), not ${ttl}`);
+                continue;
+            }
+        }
+        const active = at(row, 'active').toLowerCase();
+        if (active) {
+            if (!YES.has(active) && !NO.has(active)) {
+                fail(`${type} ${name}: active must be true or false, not ${active}`);
+                continue;
+            }
+            item.active = YES.has(active);
+        }
+        items.push(item);
+    }
+    const report = await require('../backupService/backupService').importRecords(zone, items, query, actor);
+    return { ...report, zone: zone.name, readRows: rows.length, problems };
+}
+
+module.exports = { exportZone, importZone, importRecordsCsv, MAX_CSV_ROWS };

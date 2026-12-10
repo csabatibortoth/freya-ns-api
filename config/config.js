@@ -41,6 +41,9 @@ module.exports = Object.freeze({
     acmeDnsZone: (env.FREYA_ACMEDNS_ZONE || '').trim().toLowerCase().replace(/\.$/, ''),
     // the update key of that endpoint travels in a header: plain HTTP only when asked for
     acmeDnsAllowHttp: env.FREYA_ACMEDNS_ALLOW_HTTP === 'true',
+    // dynamic DNS, dyndns2 /nic/update (AES-38): off unless enabled; HTTPS only, there is no setting for plain HTTP.
+    // It also needs MongoDB as a replica set (transactions): without that it stays off and says why.
+    dynDnsEnabled: env.FREYA_DYNDNS_ENABLED === 'true',
     // AES-103: plain HTTP carries passwords and tokens, so only this machine reaches it unless an address is set.
     // "*" is every address. HTTPS listens on every address.
     httpAddress: (env.FREYA_HTTP_ADDRESS || '').trim() || '127.0.0.1',

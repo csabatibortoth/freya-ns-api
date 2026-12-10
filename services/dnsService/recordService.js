@@ -5,6 +5,7 @@ const Zone = require('../../model/mongoDB/zoneModel');
 const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
+const storage = require('../storageService');
 const dnsData = require('./dnsData');
 const zoneService = require('./zoneService');
 
@@ -81,7 +82,7 @@ async function getRecord(zoneId, recordId) {
 
 // data: { name, type, data, ttl?, active? }
 // options: { dryRun, zone (one that a dry run would have created), planned }
-async function createRecord(zoneId, data, actor, options = {}) {
+async function createRecordNow(zoneId, data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active']);
     const zone = options.zone ?? (await loadZone(zoneId));
     zoneService.assertWritable(zone);
@@ -108,7 +109,7 @@ async function createRecord(zoneId, data, actor, options = {}) {
 }
 
 // data: { name?, data?, ttl?, active? } - the fields of data that are left out keep their value.
-async function updateRecord(zoneId, recordId, data, actor, options = {}) {
+async function updateRecordNow(zoneId, recordId, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'type' in data) {
         throw new HttpError(400, 'The type of a record cannot be changed; delete it and create a new one');
     }
@@ -138,7 +139,7 @@ async function updateRecord(zoneId, recordId, data, actor, options = {}) {
     return record.toJSON();
 }
 
-async function deleteRecord(zoneId, recordId, actor) {
+async function deleteRecordNow(zoneId, recordId, actor) {
     const record = await findRecord(zoneId, recordId);
     zoneService.assertWritable(await loadZone(zoneId));
     await record.deleteOne();
@@ -148,10 +149,109 @@ async function deleteRecord(zoneId, recordId, actor) {
     return { name: `${record.name} (${record.type})` };
 }
 
+// Bulk work on the selected records of one zone, or of the standalone records (AES-40).
+const BULK_ACTIONS = ['ttl', 'enable', 'disable', 'delete', 'move'];
+const MAX_BULK = 500;
+const NAMES_SHOWN = 20;
+const inside = (name, zoneName) => name === zoneName || name.endsWith(`.${zoneName}`);
+
+// data: { ids, action, ttl? (action ttl; null: no TTL of its own), zone? (action move: the id of the target zone),
+//         dryRun? }
+// options.rightsOn(zoneId): 'none', 'read' or 'edit', what the caller may do in the target zone of a move (the route
+// checks the source zone); left out: 'edit'.
+// Every check runs before anything is written: one missing record, a name outside the target zone or a record that
+// is already there refuses the whole request. Then one write, and the serial of each changed zone is raised once.
+// Returns { action, count, names (at most NAMES_SHOWN), zone? (target name), dryRun? }.
+async function bulkRecordsNow(zoneId, data, actor, options = {}) {
+    dnsData.assertOnly(data, ['ids', 'action', 'ttl', 'zone', 'dryRun']);
+    if (!BULK_ACTIONS.includes(data.action)) throw dnsData.invalid({ action: `action must be one of: ${BULK_ACTIONS.join(', ')}` });
+    const ids = data.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BULK) {
+        throw dnsData.invalid({ ids: `ids must be a list of 1 to ${MAX_BULK} record ids` });
+    }
+    if (ids.some((id) => typeof id !== 'string' || !mongoose.isValidObjectId(id)) || new Set(ids).size !== ids.length) {
+        throw dnsData.invalid({ ids: 'ids must be record ids, each once' });
+    }
+    if (data.dryRun !== undefined && typeof data.dryRun !== 'boolean') throw dnsData.invalid({ dryRun: 'dryRun must be true or false' });
+
+    const standalone = isStandalone(zoneId);
+    if (!standalone && !mongoose.isValidObjectId(zoneId)) throw new HttpError(404, 'Zone not found');
+    const zone = await loadZone(zoneId);
+    zoneService.assertWritable(zone);
+    const filter = { _id: { $in: ids }, zone: zone ? zone._id : null, transient: { $ne: true } };
+    const records = await Record.find(filter).lean();
+    if (records.length !== ids.length) {
+        throw new HttpError(404, `${ids.length - records.length} of the ${ids.length} records were not found here; nothing was changed`);
+    }
+
+    let set = null;
+    let target = null;
+    if (data.action === 'ttl') {
+        if (!('ttl' in data)) throw dnsData.invalid({ ttl: 'ttl is required (null: the TTL of the zone)' });
+        set = { ttl: dnsData.parseTtl(data.ttl) };
+    } else if (data.action === 'enable' || data.action === 'disable') {
+        set = { active: data.action === 'enable' };
+    } else if (data.action === 'move') {
+        target = typeof data.zone === 'string' && mongoose.isValidObjectId(data.zone) ? await Zone.findById(data.zone) : null;
+        const rights = target ? (options.rightsOn ? options.rightsOn(String(target._id)) : 'edit') : 'none';
+        // a zone the caller may not see is "not found", as in the routes
+        if (rights === 'none') throw new HttpError(404, 'Target zone not found');
+        if (rights !== 'edit') throw new HttpError(403, 'You are not allowed to change the target zone');
+        if (zone && String(target._id) === String(zone._id)) throw dnsData.invalid({ zone: 'The records are already in this zone' });
+        zoneService.assertWritable(target);
+        const outside = records.filter((record) => !inside(record.name, target.name));
+        if (outside.length) {
+            throw dnsData.invalid({ zone: `Not inside ${target.name}: ${outside.slice(0, NAMES_SHOWN).map((r) => r.name).join(', ')}` });
+        }
+        const there = await Record.find({ zone: target._id, name: { $in: [...new Set(records.map((r) => r.name))] } }).lean();
+        const key = (r) => `${r.name} ${r.type} ${JSON.stringify(r.data)}`;
+        const existing = new Set(there.map(key));
+        const clashes = records.filter((record) => existing.has(key(record)));
+        if (clashes.length) {
+            throw new HttpError(409, `Already in ${target.name}: ${clashes.slice(0, NAMES_SHOWN).map(describe).join(', ')}; nothing was moved`);
+        }
+        set = { zone: target._id };
+    }
+
+    const result = {
+        action: data.action,
+        count: records.length,
+        names: records.slice(0, NAMES_SHOWN).map(describe),
+        ...(target ? { zone: target.name } : {}),
+    };
+    if (data.dryRun) return { ...result, dryRun: true };
+
+    if (data.action === 'delete') await Record.deleteMany(filter);
+    else await Record.updateMany(filter, { $set: set });
+    if (zone) await zoneService.bumpSerial(zone._id);
+    if (target) await zoneService.bumpSerial(target._id);
+    logService.addInfoLogBasicInfoEntry('DNS records, bulk ', data.action, ': ', records.length, ' in ', zone ? zone.name : 'the standalone records',
+        target ? ` to ${target.name}` : '', ' by ', actor?.username);
+    return result;
+}
+
+// The writers below change the records of a zone as one change, under the zone guard (AES-38, storageService): on a
+// replica set in a transaction that claims the zone first, so the checks and the serial see no other writer. A dry run
+// writes nothing and runs as it is.
+const guarded = (zoneIds, dryRun, fn) => (dryRun ? fn() : storage.zoneWrite(zoneIds, fn));
+
+const createRecord = (zoneId, data, actor, options = {}) =>
+    guarded([options.zone?._id ?? zoneId], options.dryRun, () => createRecordNow(zoneId, data, actor, options));
+const updateRecord = (zoneId, recordId, data, actor, options = {}) =>
+    guarded([options.zone?._id ?? zoneId], options.dryRun, () => updateRecordNow(zoneId, recordId, data, actor, options));
+const deleteRecord = (zoneId, recordId, actor) => guarded([zoneId], false, () => deleteRecordNow(zoneId, recordId, actor));
+// a move changes the target zone too
+const bulkRecords = (zoneId, data, actor, options = {}) =>
+    guarded([zoneId, dnsData.isObject(data) && typeof data.zone === 'string' ? data.zone : null], data?.dryRun === true,
+        () => bulkRecordsNow(zoneId, data, actor, options));
+
 module.exports = {
     listRecords,
     getRecord,
     createRecord,
     updateRecord,
     deleteRecord,
+    bulkRecords,
+    BULK_ACTIONS,
+    MAX_BULK,
 };
