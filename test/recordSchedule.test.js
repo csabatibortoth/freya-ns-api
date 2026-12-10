@@ -228,10 +228,9 @@ withDb('a zone that fails does not hold up another: its end is done and its seri
     assert.equal(result.failed, 1);
     assert.equal((await Record.findById(good.id).lean()).active, false, 'the other zone: switched off');
     assert.ok(await otherSerial() > before, 'and its serial raised');
-    // the serial comes before the switches: nothing of the failed zone was switched, it is still due (with or without
-    // a transaction) and done by the next run
+    // the time is cleared only after the serial: the failed zone is still due (with or without a transaction; without
+    // one its record may be off already, unpublished) and the next run publishes it
     assert.ok((await Record.findById(bad.id).lean()).activeUntil, 'still planned');
-    assert.equal((await Record.findById(bad.id).lean()).active, true);
     const serialBefore = await serial();
     assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 1);
     assert.equal((await Record.findById(bad.id).lean()).active, false);
@@ -315,4 +314,39 @@ withDb('dynamic DNS and a plan exclude each other on an address RRset, both ways
     const office = await call('POST', '/dyndns/credentials', { zone: zoneId, name: 'office', types: ['A'] });
     assert.equal(office.status, 409, JSON.stringify(office.body));
     assert.match(office.body.message ?? office.body.error ?? JSON.stringify(office.body), /planned switch/);
+});
+
+withDb('the change is made before the serial and the time cleared after it: a reader between them sees the old serial and reads again', async () => {
+    const own = (await call('POST', '/zones', { name: 'order-plan.example', soa: { host: 'ns1.order-plan.example' } })).body;
+    const record = (await call('POST', `/zones/${own.id}/records`, { name: 'x', type: 'A', data: { target: '192.0.2.70' }, activeUntil: later(1) })).body;
+    const zoneSerial = async () => (await Zone.findById(own.id).lean()).soa.serial;
+    const start = await zoneSerial();
+    const original = zoneService.bumpSerial;
+    const seenAtBump = [];
+    let fail = true;
+    zoneService.bumpSerial = async (id) => {
+        if (String(id) === own.id) {
+            // what a name server reading the zone now would get: the new state under the OLD serial (it reloads when the
+            // serial changes), and the time still there
+            const now = await Record.findById(record.id).lean();
+            seenAtBump.push({ serial: await zoneSerial(), active: now.active, planned: Boolean(now.activeUntil) });
+            if (fail) {
+                fail = false;
+                throw new Error('injected failure');
+            }
+        }
+        return original(id);
+    };
+    const at = new Date(Date.now() + 10 * 60000);
+    try {
+        assert.equal((await schedule.applyDue(at)).failed, 1);
+        assert.equal(await zoneSerial(), start, 'not published');
+        assert.ok((await Record.findById(record.id).lean()).activeUntil, 'so the time stays');
+        assert.equal((await schedule.applyDue(at)).count, 1, 'the next run publishes it');
+    } finally {
+        zoneService.bumpSerial = original;
+    }
+    assert.deepEqual(seenAtBump, [{ serial: start, active: false, planned: true }, { serial: start, active: false, planned: true }]);
+    assert.ok(await zoneSerial() > start, 'published: a new serial after the change, so the name server and its secondaries take it');
+    assert.deepEqual(await Record.findById(record.id).select('active activeUntil -_id').lean(), { active: false, activeUntil: null });
 });
