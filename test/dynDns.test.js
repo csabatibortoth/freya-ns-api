@@ -284,6 +284,9 @@ withRs('off: every path answers 404', async () => {
     try {
         assert.equal((await nic(credential, { hostname: 'off.dyn.example', myip: '192.0.2.1' })).status, 404);
         assert.equal((await call('ada', 'GET', '/dyndns/credentials')).status, 404);
+        const status = await call('ada', 'GET', '/dyndns/status');
+        assert.deepEqual([status.status, status.body.enabled, status.body.ready], [200, false, false], 'the status says "off" (no failed request in a browser)');
+        assert.equal((await call('ed', 'GET', '/dyndns/status')).status, 403, 'admins only, also while off');
     } finally {
         dynDns.enabled = enabled;
     }

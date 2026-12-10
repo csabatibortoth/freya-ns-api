@@ -5,16 +5,18 @@ const { audited } = require('../services/auditService/auditService');
 const dynDns = require('../services/dynDnsService/dynDnsService');
 const HttpError = require('../services/httpError');
 
-// Dynamic DNS (AES-38a). Both routers answer 404 while it is off (FREYA_DYNDNS_ENABLED).
+// Dynamic DNS (AES-38a). Both routers answer 404 while it is off (FREYA_DYNDNS_ENABLED), except the status: a user
+// interface asks it on every zone page, and learns "off" from { enabled: false } rather than from a failed request.
 const off = (req, res, next) => next(dynDns.enabled() ? undefined : new HttpError(404, 'Not found'));
 
 // /api/dyndns: the credentials, for admins only (mounted after the sign-in of the API)
 const admin = express.Router();
-admin.use(off);
 
 admin.get('/status', requireRole('admin'), async (req, res) => {
-    res.json(await dynDns.status());
+    res.json(dynDns.enabled() ? await dynDns.status() : { enabled: false, ready: false, reason: 'Dynamic DNS is off (FREYA_DYNDNS_ENABLED)' });
 });
+
+admin.use(off);
 
 admin.get('/credentials', requireRole('admin'), async (req, res) => {
     res.json({ items: await dynDns.list({ zone: req.query.zone }) });
