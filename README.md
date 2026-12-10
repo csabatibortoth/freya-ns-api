@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.17.0. It is the administrative
+Management API for the Freya DNS server, version 2.18.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1349,12 +1349,13 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
-### 2.18.0 (not released yet)
+### 2.18.0
 
 - **Dynamic DNS** (AES-38): dyndns2 `GET /nic/update` with credentials an admin makes (`/api/dyndns/credentials`), off unless
   `FREYA_DYNDNS_ENABLED=true`; HTTPS and HTTP Basic only. See [Dynamic DNS](#dynamic-dns-dyndns2).
 - **One transaction per change on a replica set** (AES-38): with MongoDB as a replica set, every change of a zone's records
   (and of the zone) commits its records and its serial together, under a guard per zone. Nothing changes on a standalone MongoDB.
+  `GET /api/dyndns/status` answers `{ enabled: false }` while dynamic DNS is off (not 404).
 - **Mail records checked** (AES-41): SPF, DMARC and DKIM in the zone checks (two SPF records, `+all`, more than 10 lookups, syntax, weak DKIM keys, records in the wrong place), and `POST /zones/{id}/records/mail-check` for an editor. The SPF lookup count follows includes only into zones the caller may read, with a limit of work per request (beyond it: "at least").
 - **Bulk work, CSV import, record templates** (AES-40): `POST /api/zones/{id}/records/bulk` (and `/api/records/bulk`),
   `POST /api/zones/{id}/records/import` (CSV, with a preview), `POST /api/zones/{id}/records/template` (web, mail).
