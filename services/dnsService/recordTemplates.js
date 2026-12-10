@@ -7,11 +7,17 @@
 //         (default "v=spf1 mx -all"); DMARC at _dmarc (policy none/quarantine/reject, reports to `report`);
 //         DKIM at <dkimSelector>._domainkey with the public key of the mail server (both or neither).
 // A zone has one SPF and one DMARC record: when it has a different one already, the template's is left out and the
-// reason is in `problems` (two SPF records make SPF fail for every mail).
+// reason is in `problems` (two SPF records make SPF fail for every mail). The check and the writes are one transaction
+// of the zone (on a replica set), and the templates of one zone run one after the other in this process (on a
+// standalone MongoDB, where there is no transaction: one process, as Odin runs it).
+// A DKIM key is checked as the record editor checks it (an RSA public key of at least 1024 bits): anything else, a
+// private key above all, is refused, and never repeated in the answer.
 const net = require('net');
 
 const Record = require('../../model/mongoDB/recordModel');
 const dnsData = require('./dnsData');
+const mailRecords = require('./mailRecords');
+const storage = require('../storageService');
 const zoneService = require('./zoneService');
 
 const TEMPLATES = ['web', 'mail'];
@@ -67,7 +73,9 @@ function mail(zone, values) {
     if (selector === null || key === null) throw bad('dkimSelector', 'dkimSelector and dkimKey must be texts');
     if (Boolean(selector) !== Boolean(key)) throw bad(selector ? 'dkimKey' : 'dkimSelector', 'DKIM needs both the selector and the public key');
     if (selector && !SELECTOR.test(selector)) throw bad('dkimSelector', 'dkimSelector must be a name label, e.g. mail2026');
-    if (key && (!KEY.test(key) || key.length < 64)) throw bad('dkimKey', 'dkimKey must be the public key in base64 (the p= part of the DKIM record)');
+    if (key && (!KEY.test(key) || key.length < 64 || mailRecords.parseDkim(`v=DKIM1; k=rsa; p=${key}`).problems.some((p) => p.severity === 'error'))) {
+        throw bad('dkimKey', 'dkimKey must be the RSA public key of the mail server in base64, of at least 1024 bits (the p= part of the DKIM record)');
+    }
 
     return [
         { name: zone.name, type: 'MX', data: { priority: 10, exchange: host } },
@@ -77,6 +85,17 @@ function mail(zone, values) {
         { name: `_dmarc.${zone.name}`, type: 'TXT', data: { target: `v=DMARC1; p=${policy}${report ? `; rua=mailto:${report}` : ''}` }, kind: 'dmarc' },
         selector && { name: `${selector.toLowerCase()}._domainkey.${zone.name}`, type: 'TXT', data: { target: `v=DKIM1; k=rsa; p=${key}` } },
     ].filter(Boolean);
+}
+
+// The templates of one zone, one after the other in this process
+const running = new Map();
+function oneAtATime(key, fn) {
+    const before = running.get(key) ?? Promise.resolve();
+    const mine = before.catch(() => {}).then(fn);
+    const tail = mine.catch(() => {});
+    running.set(key, tail);
+    tail.then(() => running.get(key) === tail && running.delete(key));
+    return mine;
 }
 
 // The records of the template; with the ones left out (one SPF, one DMARC) in problems
@@ -112,8 +131,13 @@ async function applyTemplate(zoneId, data, query, actor) {
 
     const zone = await zoneService.findZone(zoneId);
     zoneService.assertWritable(zone);
-    const { records, problems } = await recordsOf(zone, data.template, values);
-    const report = await require('../backupService/backupService').importRecords(zone, records, query, actor);
+    const apply = async () => {
+        const made = await recordsOf(zone, data.template, values);
+        return { ...made, report: await require('../backupService/backupService').importRecords(zone, made.records, query, actor) };
+    };
+    // a preview writes nothing: it does not claim the zone (that would hold up real changes) nor wait in the queue
+    const preview = query?.dryRun === 'true';
+    const { records, problems, report } = preview ? await apply() : await oneAtATime(String(zone._id), () => storage.zoneWrite([zone._id], apply));
     const list = records.map((record) => ({ name: record.name, type: record.type, data: record.data }));
     return { ...report, zone: zone.name, template: data.template, list, problems };
 }

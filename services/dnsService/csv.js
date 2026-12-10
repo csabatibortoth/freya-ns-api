@@ -2,8 +2,10 @@
 // them: the separator is the one of the first line), a field in double quotes may hold the separator, line breaks and
 // "" for a quote. A byte order mark is dropped. Used by the CSV import of records (AES-40).
 //
-//   parse(text, { maxRows }) -> { rows: [{ line, fields: [string] }], problems: [{ line, message }] }
+//   parse(text, { maxRows }) -> { rows: [{ line, fields: [string], malformed? }], problems: [{ line, message }] }
 // `line` is the line of the file where the row starts. Empty lines are left out. More than maxRows rows: an Error.
+// A row that can not be read reliably (text after a closing quote, a quote not closed) has malformed: true and its
+// problem under its line: it is not to be used.
 
 function separatorOf(text) {
     let quoted = false;
@@ -26,6 +28,7 @@ function parse(source, { maxRows = Infinity } = {}) {
     let wasQuoted = false;
     let line = 1;
     let start = 1;
+    let malformed = false;
 
     const endField = () => {
         fields.push(wasQuoted ? field : field.trim());
@@ -36,9 +39,10 @@ function parse(source, { maxRows = Infinity } = {}) {
         endField();
         if (fields.length > 1 || fields[0] !== '') {
             if (rows.length >= maxRows) throw new Error(`more than ${maxRows} rows`);
-            rows.push({ line: start, fields });
+            rows.push({ line: start, fields, ...(malformed ? { malformed: true } : {}) });
         }
         fields = [];
+        malformed = false;
     };
 
     for (let i = 0; i < text.length; i += 1) {
@@ -65,13 +69,17 @@ function parse(source, { maxRows = Infinity } = {}) {
             line += 1;
             start = line;
         } else {
-            if (wasQuoted && char.trim() && !problems.some((p) => p.line === line && p.message === 'text after a closing quote')) {
-                problems.push({ line, message: 'text after a closing quote' });
+            if (wasQuoted && char.trim() && !malformed) {
+                problems.push({ line: start, message: 'text after a closing quote' });
+                malformed = true;
             }
             field += char;
         }
     }
-    if (quoted) problems.push({ line: start, message: 'a quoted field is not closed' });
+    if (quoted) {
+        problems.push({ line: start, message: 'a quoted field is not closed' });
+        malformed = true;
+    }
     endRow();
     return { rows, problems, separator };
 }

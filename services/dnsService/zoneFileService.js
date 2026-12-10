@@ -46,6 +46,7 @@ async function importRecordsCsv(zoneId, source, query, actor) {
         throw new HttpError(400, `The file has ${err.message}: at most ${MAX_CSV_ROWS} records at a time`);
     }
     const [head, ...rows] = parsed.rows;
+    if (head?.malformed) throw new HttpError(400, `The first row (the names of the columns) can not be read: ${parsed.problems[0]?.message}`);
     const problems = [...parsed.problems];
     const columns = (head?.fields ?? []).map((field) => field.toLowerCase());
     const missing = ['name', 'type', 'value'].filter((column) => !columns.includes(column));
@@ -59,6 +60,7 @@ async function importRecordsCsv(zoneId, source, query, actor) {
 
     const items = [];
     for (const row of rows) {
+        if (row.malformed) continue; // its problem is listed already: a row that can not be read is never used
         const fail = (message) => problems.push({ line: row.line, message });
         const type = at(row, 'type').toUpperCase();
         const name = at(row, 'name');
