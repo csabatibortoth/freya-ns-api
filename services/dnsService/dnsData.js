@@ -238,6 +238,14 @@ function parseTtl(value, field = 'ttl') {
     return value;
 }
 
+// A time of the schedule of a record (AES-42): an ISO 8601 date and time with its offset (or Z), or null for none
+function parseTime(value, field) {
+    if (value === undefined || value === null) return null;
+    const at = typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(value) ? new Date(value) : null;
+    if (!at || Number.isNaN(at.getTime())) throw invalid({ [field]: `${field} must be a date and time with its offset, e.g. 2026-12-18T17:00:00+01:00, or null` });
+    return at;
+}
+
 function parseActive(value) {
     if (typeof value !== 'boolean') throw invalid({ active: 'active must be true or false' });
     return value;
@@ -257,4 +265,5 @@ module.exports = {
     parseDomainName,
     parseTtl,
     parseActive,
+    parseTime,
 };

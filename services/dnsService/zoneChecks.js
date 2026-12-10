@@ -122,7 +122,28 @@ async function checkZones(zones, { canRead = () => false } = {}) {
     }
     await checkAgreement(zones, result);
     await checkMail(zones, result, canRead);
+    await checkLowTtl(zones, result);
     return result;
+}
+
+// A low TTL is for a change that is coming (AES-42): kept for long, resolvers ask again and again for nothing. A record
+// with a TTL of its own under LOW_TTL that has not changed for LOW_TTL_DAYS is reported (at most LOW_TTL_READ per page).
+const LOW_TTL = 300;
+const LOW_TTL_DAYS = 7;
+const LOW_TTL_READ = 1000;
+
+async function checkLowTtl(zones, result, now = Date.now()) {
+    const records = await Record.find({
+        zone: { $in: zones.map((zone) => zone._id) }, ttl: { $ne: null, $lt: LOW_TTL }, ...ACTIVE,
+        updatedAt: { $lte: new Date(now - LOW_TTL_DAYS * 86400000) },
+    }).select('zone name type ttl updatedAt').limit(LOW_TTL_READ).lean();
+    for (const record of records) {
+        const days = Math.floor((now - record.updatedAt.getTime()) / 86400000);
+        result.get(String(record.zone))?.push({
+            code: 'ttl-low', severity: 'warning', name: record.name, repair: null,
+            message: `${record.name} (${record.type}) has had a TTL of ${record.ttl} s for ${days} days: resolvers ask for it again every ${record.ttl} s. A low TTL is for a change that is coming; when it is done, raise it (e.g. to 3600 s, or the TTL of the zone).`,
+        });
+    }
 }
 
 const MAIL_VALUE = { $or: [{ 'data.target': mail.SPF_PREFIX }, { 'data.target': mail.DMARC_PREFIX }, { name: /(^|\.)_domainkey\./i }, { 'data.target': /^v=DKIM1\s*(;|$)/i }] };

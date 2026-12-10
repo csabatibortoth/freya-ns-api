@@ -80,10 +80,26 @@ async function getRecord(zoneId, recordId) {
     return (await findRecord(zoneId, recordId)).toJSON();
 }
 
-// data: { name, type, data, ttl?, active? }
+// The schedule of a record (AES-42): activeFrom and activeUntil of data, when given. A new time must be in the future (a
+// time sent back unchanged is kept); until must be after from. A record that gets a start is off until then.
+function applySchedule(record, data) {
+    for (const field of ['activeFrom', 'activeUntil']) {
+        if (data[field] === undefined) continue;
+        const at = dnsData.parseTime(data[field], field);
+        const same = at && record[field] && at.getTime() === record[field].getTime();
+        if (at && !same && at.getTime() <= Date.now()) throw dnsData.invalid({ [field]: `${field} must be in the future` });
+        if (!same) record[field] = at;
+    }
+    if (record.activeFrom && record.activeUntil && record.activeUntil <= record.activeFrom) {
+        throw dnsData.invalid({ activeUntil: 'activeUntil must be after activeFrom' });
+    }
+    if (record.activeFrom && record.isModified('activeFrom')) record.active = false;
+}
+
+// data: { name, type, data, ttl?, active?, activeFrom?, activeUntil? }
 // options: { dryRun, zone (one that a dry run would have created), planned }
 async function createRecordNow(zoneId, data, actor, options = {}) {
-    dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active']);
+    dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active', 'activeFrom', 'activeUntil']);
     const zone = options.zone ?? (await loadZone(zoneId));
     zoneService.assertWritable(zone);
 
@@ -96,6 +112,7 @@ async function createRecordNow(zoneId, data, actor, options = {}) {
         data: dnsData.parseRecordData(type, data.data),
     });
     if (data.active !== undefined) record.active = dnsData.parseActive(data.active);
+    applySchedule(record, data);
 
     await assertPlacement(record, options.planned);
     if (options.dryRun) {
@@ -108,12 +125,12 @@ async function createRecordNow(zoneId, data, actor, options = {}) {
     return record.toJSON();
 }
 
-// data: { name?, data?, ttl?, active? } - the fields of data that are left out keep their value.
+// data: { name?, data?, ttl?, active?, activeFrom?, activeUntil? } - the fields of data that are left out keep their value.
 async function updateRecordNow(zoneId, recordId, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'type' in data) {
         throw new HttpError(400, 'The type of a record cannot be changed; delete it and create a new one');
     }
-    dnsData.assertOnly(data, ['name', 'data', 'ttl', 'active']);
+    dnsData.assertOnly(data, ['name', 'data', 'ttl', 'active', 'activeFrom', 'activeUntil']);
     if (!Object.keys(data).length) throw new HttpError(400, 'No fields to update');
 
     const record = options.doc ?? (await findRecord(zoneId, recordId));
@@ -123,6 +140,7 @@ async function updateRecordNow(zoneId, recordId, data, actor, options = {}) {
     if (data.name !== undefined) record.name = parseName(data.name, zone);
     if (data.ttl !== undefined) record.ttl = dnsData.parseTtl(data.ttl);
     if (data.active !== undefined) record.active = dnsData.parseActive(data.active);
+    applySchedule(record, data);
     if (data.data !== undefined) {
         if (!dnsData.isObject(data.data)) throw dnsData.invalid({ data: 'data must be an object' });
         record.data = dnsData.parseRecordData(record.type, { ...record.data, ...data.data });
