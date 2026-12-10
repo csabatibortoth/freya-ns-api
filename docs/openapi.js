@@ -1046,7 +1046,7 @@ const paths = {
             tags: ['Zones'],
             summary: 'The hygiene checks of a zone',
             description:
-                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address).',
+                'No NS record (`no-ns`, with the record that repairs it), a name server or the primary one that is a CNAME (`ns-cname`, `soa-host-cname`), or that is in a zone of this server without an A or AAAA record (`ns-no-address`, `soa-host-no-address`). Names outside the zones of this server are not looked up. A and PTR agree, where both zones are on this server: `a-no-ptr`, `ptr-mismatch` (a PTR of another name) and `ptr-no-address` (a PTR whose host has no such address). The TXT records of mail (SPF, DMARC, DKIM): `spf-multiple`, `dmarc-multiple`, `spf-syntax`, `spf-all-pass` (+all), `spf-all-neutral`, `spf-no-all`, `spf-after-all`, `spf-redirect-ignored`, `spf-ptr`, `spf-lookups` (more than 10, following the includes into zones of this server), `spf-include-none`, `dmarc-syntax`, `dmarc-unknown-tag`, `dmarc-pct-zero`, `dmarc-misplaced`, `dkim-syntax`, `dkim-revoked`, `dkim-weak-key` (under 2048 bits), `dkim-testing`, `dkim-misplaced`.',
             responses: responses({
                 200: ok('The problems', {
                     type: 'object',
@@ -1067,6 +1067,30 @@ const paths = {
                     },
                 }),
             }, 404),
+        },
+    },
+    '/zones/{zoneId}/records/mail-check': {
+        parameters: [ZONE_ID],
+        get: {
+            tags: ['Zone records'],
+            summary: 'Check an SPF, DMARC or DKIM value before it is saved',
+            description: 'The problems of one TXT value at a name of the zone, with the codes of the zone checks; `spf-multiple` and `dmarc-multiple` count the records of the zone at that name, without the record `id` (the one being edited). Other TXT values have kind null and no problems. Needs the right to read the zone.',
+            parameters: [
+                { name: 'name', in: 'query', schema: { type: 'string' }, description: 'The name as in a record: relative to the zone, @, or absolute with a dot at the end' },
+                { name: 'value', in: 'query', required: true, schema: { type: 'string' } },
+                { name: 'id', in: 'query', schema: { type: 'string' }, description: 'The record being edited' },
+            ],
+            responses: responses({
+                200: ok('The checks of the value', {
+                    type: 'object',
+                    properties: {
+                        kind: { type: 'string', nullable: true, enum: ['spf', 'dmarc', 'dkim', null] },
+                        name: { type: 'string' },
+                        problems: { type: 'array', items: { type: 'object', properties: { code: { type: 'string' }, severity: { type: 'string', enum: ['error', 'warning'] }, message: { type: 'string' } } } },
+                        lookups: { type: 'object', nullable: true, properties: { lookups: { type: 'integer' }, exact: { type: 'boolean', description: 'false: an include of a domain elsewhere counted as 1' } } },
+                    },
+                }),
+            }, 400, 404),
         },
     },
     ...recordPaths('/zones/{zoneId}/records', 'Zone records', [ZONE_ID], 'Zone', 'the records of a zone'),

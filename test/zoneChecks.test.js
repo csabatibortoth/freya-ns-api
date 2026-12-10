@@ -164,3 +164,71 @@ withDb('a page of 100 zones with several name servers each: right counts, three 
     // a number that does not grow with the number of zones
     assert.ok(queries > 0 && queries <= 12, `${queries} queries`);
 });
+
+// AES-41: the TXT records of mail
+const txt = (zoneId, name, target) => record(zoneId, name, 'TXT', { target });
+const mailCodes = async (zoneId) => (await codes(zoneId)).filter((item) => /^(spf|dmarc|dkim)-/.test(item));
+
+withDb('mail: two SPF records, +all, a misplaced and a doubled DMARC record, a weak DKIM key', async () => {
+    const id = await zone('mail1.example', 'ns.outside.example');
+    await record(id, 'mail1.example', 'NS', { target: 'ns.outside.example' });
+    await txt(id, 'mail1.example', 'v=spf1 mx -all');
+    await txt(id, 'mail1.example', 'google-site-verification=abc');
+    assert.deepEqual(await mailCodes(id), [], 'one SPF record, and other TXT values are not looked at');
+    await txt(id, 'mail1.example', 'v=spf1 a +all');
+    assert.deepEqual(await mailCodes(id), ['spf-all-pass mail1.example', 'spf-multiple mail1.example']);
+    await txt(id, '_dmarc', 'v=DMARC1; p=reject; rua=mailto:dmarc@mail1.example');
+    await txt(id, '_dmarc', 'v=DMARC1; p=none');
+    await txt(id, 'www', 'v=DMARC1; p=none');
+    const key1024 = require('node:crypto').generateKeyPairSync('rsa', { modulusLength: 1024 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    await txt(id, 'sel._domainkey', `v=DKIM1; k=rsa; p=${key1024}`);
+    const items = (await call(admin, 'GET', `/zones/${id}/checks`)).body.items;
+    assert.deepEqual(items.map((item) => `${item.code} ${item.name}`).filter((item) => /^(spf|dmarc|dkim)-/.test(item)).sort(), [
+        'dkim-weak-key sel._domainkey.mail1.example',
+        'dmarc-misplaced www.mail1.example',
+        'dmarc-multiple _dmarc.mail1.example',
+        'spf-all-pass mail1.example',
+        'spf-multiple mail1.example',
+    ]);
+    const weak = items.find((item) => item.code === 'dkim-weak-key');
+    assert.equal(weak.severity, 'warning');
+    assert.match(weak.message, /^sel\._domainkey\.mail1\.example: The key has 1024 bits/);
+});
+
+withDb('mail: SPF lookups follow the includes into zones of this server; one served here without SPF', async () => {
+    const id = await zone('mail2.example', 'ns.outside.example');
+    await record(id, 'mail2.example', 'NS', { target: 'ns.outside.example' });
+    // _spf.mail2.example: 6 lookups, _spf2: 4, the zone itself 2 more: 12
+    await txt(id, '_spf', 'v=spf1 a mx include:_spf2.mail2.example exists:x.mail2.example ptr:mail2.example a:b.mail2.example -all');
+    await txt(id, '_spf2', 'v=spf1 a mx a:c.mail2.example mx:d.mail2.example -all');
+    await txt(id, 'mail2.example', 'v=spf1 include:_spf.mail2.example mx -all');
+    const lookups = (await call(admin, 'GET', `/zones/${id}/checks`)).body.items.find((item) => item.code === 'spf-lookups' && item.name === 'mail2.example');
+    assert.ok(lookups, 'over 10');
+    assert.match(lookups.message, /needs 12 DNS lookups/);
+    await txt(id, 'other', 'v=spf1 include:nothing.mail2.example -all');
+    assert.ok((await mailCodes(id)).includes('spf-include-none other.mail2.example'));
+    assert.ok(!(await mailCodes(id)).some((item) => item.startsWith('spf-lookups _spf2')), '4 is fine');
+});
+
+withDb('mail-check: one value before it is saved; the record being edited is not a second one; read rights', async () => {
+    const id = await zone('mail3.example', 'ns.outside.example');
+    const check = (query, token = admin) => call(token, 'GET', `/zones/${id}/records/mail-check?${new URLSearchParams(query)}`);
+    let res = await check({ name: '@', value: 'v=spf1 mx ~all' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(res.body, { kind: 'spf', name: 'mail3.example', problems: [], lookups: { lookups: 1, exact: true } });
+    const saved = await txt(id, 'mail3.example', 'v=spf1 mx ~all');
+    res = await check({ name: '', value: 'v=spf1 a -all' });
+    assert.deepEqual(res.body.problems.map((item) => item.code), ['spf-multiple']);
+    res = await check({ name: 'mail3.example.', value: 'v=spf1 a -all', id: saved.id });
+    assert.deepEqual(res.body.problems, [], 'editing the record itself');
+    res = await check({ name: '_dmarc', value: 'v=DMARC1; p=block' });
+    assert.deepEqual([res.body.kind, res.body.name, res.body.problems.map((item) => item.code)], ['dmarc', '_dmarc.mail3.example', ['dmarc-syntax']]);
+    res = await check({ name: 'k1._domainkey', value: 'v=DKIM1; p=' });
+    assert.deepEqual([res.body.kind, res.body.problems.map((item) => item.code)], ['dkim', ['dkim-revoked']]);
+    res = await check({ name: 'www', value: 'hello' });
+    assert.deepEqual(res.body, { kind: null, name: 'www.mail3.example', problems: [], lookups: null });
+    res = await check({ name: 'www.other.example.', value: 'v=spf1 -all' });
+    assert.equal(res.status, 400, 'a name outside the zone');
+    assert.equal((await check({ name: '@' })).status, 400, 'no value');
+    assert.ok([403, 404].includes((await check({ name: '@', value: 'v=spf1 -all' }, reader)).status), 'no rights on the zone');
+});

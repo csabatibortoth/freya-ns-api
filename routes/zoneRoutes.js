@@ -126,6 +126,13 @@ router.post('/:zoneId/records/template', auditTemplate, requireCan('zone.edit'),
     res.json(await recordTemplates.applyTemplate(req.params.zoneId, req.body, req.query, req.user));
 });
 
+// A TXT value checked before it is saved (AES-41): SPF, DMARC, DKIM. ?name=&value=&id= (id: the record being edited).
+// Before /records/:recordId, which would take mail-check for an id.
+router.get('/:zoneId/records/mail-check', requireCan('zone.read'), async (req, res) => {
+    const zone = await zoneService.findZone(req.params.zoneId);
+    res.json(await zoneChecks.checkMailValue(zone, req.query));
+});
+
 router.get('/:zoneId/records/:recordId', requireCan('zone.read'), async (req, res) => {
     res.json(await recordService.getRecord(req.params.zoneId, req.params.recordId));
 });
