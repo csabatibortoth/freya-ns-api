@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.19.0. It is the administrative
+Management API for the Freya DNS server, version 2.19.1. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1351,14 +1351,33 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
+### 2.19.1
+
+Fixes of the record templates and the CSV import of records (AES-40 review):
+
+- **DKIM key of the mail template**: `dkimKey` must be an RSA public key of at least 1024 bits, checked as the record
+  editor checks a DKIM value; anything else, a private key above all, is refused (400) and never repeated in the
+  answer.
+- **One SPF and one DMARC record, also at the same time**: a template checks and writes as one transaction of the zone
+  (on a replica set). On a standalone MongoDB, templates of one zone run one after the other within one process (as
+  Odin runs it); several processes on one standalone database are not covered. A preview (`dryRun=true`) does not
+  hold up real changes of the zone.
+- **Overwriting keeps what the file can not say**: a CSV import or a template with `existing=overwrite` keeps the
+  record's state and its schedule (`activeFrom`, `activeUntil`) unless the file gives `active`. A restore of a backup
+  sets the whole state, as before.
+- **A CSV row that can not be read is not used**: text after a closing quote or a quote not closed leaves the row out
+  of the preview and the import (it is in `problems`, under the line where it starts); a first row that can not be
+  read refuses the file.
+
 ### 2.19.0
 
 - **Records on a schedule** (AES-42): `activeFrom` and `activeUntil` of a record switch it on and off at those times.
   Every minute the server does what is due, zone by zone, as a change of the zone: under the zone guard, the serial
   raised once (the secondaries follow), audited as `record.schedule` by the server. The time is cleared when it is
   done; a server that was down does it when it is back. Each switch is done only while the record still has the time
-  that was read and is still in that zone, so an edit or a move meanwhile wins; the serial is raised before the
-  switches, so a failure leaves the times for the next run. One run does at most 20 zones (due the longest first) and 50
+  that was read and is still in that zone, so an edit or a move meanwhile wins; the switches are made first, then the
+  serial is raised, then the times are cleared, so a name server never keeps the old records under the new serial,
+  and a failure leaves the times for the next run. One run does at most 20 zones (due the longest first) and 50
   records of each (the ends first); a zone that failed goes after the others. Switching a record on by hand cancels a
   start still to come.
   Dynamic DNS and a plan exclude each other on an address RRset (409 both ways). A backup keeps the plan; a time that
