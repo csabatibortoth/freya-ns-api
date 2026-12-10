@@ -84,6 +84,7 @@ environment variable, so secrets do not have to be stored in the file.
 | `FREYA_TOKEN_EXPIRES_IN` | `1h` | Lifetime of a login token |
 | `FREYA_HTTP_ENABLED` / `FREYA_HTTP_PORT` | `true` / `45451` | Plain HTTP listener |
 | `FREYA_ACMEDNS_ZONE` | – | The zone of the [acme-dns endpoint](#acme-dns-endpoint-for-other-servers-and-tools); empty: off |
+| `FREYA_DYNDNS_ENABLED` | `false` | [Dynamic DNS](#dynamic-dns-dyndns2) (`GET /nic/update`, HTTPS only). Also needs MongoDB as a replica set |
 | `FREYA_ACMEDNS_ALLOW_HTTP` | `false` | Accept registrations and updates of the acme-dns endpoint over plain HTTP: the key then travels unencrypted. Behind a proxy that ends TLS, set `FREYA_TRUSTED_PROXIES` instead |
 | `FREYA_HTTP_ADDRESS` | `127.0.0.1` | The address plain HTTP listens on: only this machine unless set. `*` is every address (also in a container whose port is published). Passwords and tokens travel unencrypted over plain HTTP: use HTTPS for access over a network |
 | `FREYA_HTTPS_ENABLED` / `FREYA_HTTPS_PORT` | `false` / `45452` | HTTPS listener; takes precedence over HTTP when enabled. See [HTTPS](#https) |
@@ -358,6 +359,38 @@ A credential can write the two newest TXT values of its own name and nothing els
 the credentials, `DELETE /api/acme-dns/accounts/{id}` removes one. The records are served but not shown in the lists,
 not in the backup and **not transferred to secondary servers**: the zone has to be answered by this server alone.
 Use HTTPS: the key travels with every update.
+
+### Dynamic DNS (dyndns2)
+
+Routers, ddclient, inadyn and the like can keep the address of a name up to date: `GET /nic/update?hostname=<name>&myip=<address>[,<address>]`
+at the root of the server (not under `/api`), as dyndns2 clients expect. It is off until `FREYA_DYNDNS_ENABLED=true`.
+
+- **MongoDB has to be a replica set** (one node is enough): every update is one transaction (the records, the serial, the
+  credential and the audit event together). On a standalone MongoDB the updates are answered `911` and nothing is written;
+  `GET /api/dyndns/status` says why. With a replica set, the other writers of a zone's records (the API, imports, bulk work)
+  run in transactions too, under one guard per zone, so they can not break its rules together (a CNAME next to an address).
+- **HTTPS only**, from this server's TLS or a proxy of `FREYA_TRUSTED_PROXIES`; there is no setting for plain HTTP.
+- **HTTP Basic only**: a key in the URL (`password=`, `token=` and the like) is refused, because URLs end up in logs. The
+  URLs of `/nic/` are not written to the access log.
+- An admin enrolls a name: `POST /api/dyndns/credentials` with `{ zone, name, types: ["A"] | ["AAAA"] | ["A", "AAAA"], label?, allowfrom?, validUntil? }`.
+  The answer has `username` and `key` (shown only this once). The name must be inside the zone, not a wildcard, not a CNAME
+  and not at or below a delegation; at most 50 per zone. `GET /api/dyndns/credentials?zone=<id>` lists them,
+  `DELETE /api/dyndns/credentials/{id}` revokes one (its records stay). They go with their zone when it is deleted.
+- A credential changes only the A and/or AAAA records of its own name. An address family left out of `myip` is kept;
+  without `myip` the address of the client is used. The same addresses again answer `nochg` and change nothing; a change
+  within a minute of the last one answers `abuse`. Wrong keys count like failed sign-ins.
+- Answers: `good <addresses>`, `nochg <addresses>`, `badauth`, `notfqdn`, `nohost`, `numhost`, `abuse`, `badrequest`, `911`.
+
+ddclient:
+
+```
+protocol=dyndns2
+ssl=yes
+server=dns.example.com
+login=<username>
+password='<key>'
+home.example.com
+```
 
 ### Custom certificate
 
@@ -1314,6 +1347,15 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 ```
 
 ## Release notes
+
+### 2.18.0 (not released yet)
+
+- **Dynamic DNS** (AES-38): dyndns2 `GET /nic/update` with credentials an admin makes (`/api/dyndns/credentials`), off unless
+  `FREYA_DYNDNS_ENABLED=true`; HTTPS and HTTP Basic only. See [Dynamic DNS](#dynamic-dns-dyndns2).
+- **One transaction per change on a replica set** (AES-38): with MongoDB as a replica set, every change of a zone's records
+  (and of the zone) commits its records and its serial together, under a guard per zone. Nothing changes on a standalone MongoDB.
+- **Bulk work, CSV import, record templates** (AES-40): `POST /api/zones/{id}/records/bulk` (and `/api/records/bulk`),
+  `POST /api/zones/{id}/records/import` (CSV, with a preview), `POST /api/zones/{id}/records/template` (web, mail).
 
 ### 2.17.0
 
