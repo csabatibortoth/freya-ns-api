@@ -148,10 +148,94 @@ async function deleteRecord(zoneId, recordId, actor) {
     return { name: `${record.name} (${record.type})` };
 }
 
+// Bulk work on the selected records of one zone, or of the standalone records (AES-40).
+const BULK_ACTIONS = ['ttl', 'enable', 'disable', 'delete', 'move'];
+const MAX_BULK = 500;
+const NAMES_SHOWN = 20;
+const inside = (name, zoneName) => name === zoneName || name.endsWith(`.${zoneName}`);
+
+// data: { ids, action, ttl? (action ttl; null: no TTL of its own), zone? (action move: the id of the target zone),
+//         dryRun? }
+// options.rightsOn(zoneId): 'none', 'read' or 'edit', what the caller may do in the target zone of a move (the route
+// checks the source zone); left out: 'edit'.
+// Every check runs before anything is written: one missing record, a name outside the target zone or a record that
+// is already there refuses the whole request. Then one write, and the serial of each changed zone is raised once.
+// Returns { action, count, names (at most NAMES_SHOWN), zone? (target name), dryRun? }.
+async function bulkRecords(zoneId, data, actor, options = {}) {
+    dnsData.assertOnly(data, ['ids', 'action', 'ttl', 'zone', 'dryRun']);
+    if (!BULK_ACTIONS.includes(data.action)) throw dnsData.invalid({ action: `action must be one of: ${BULK_ACTIONS.join(', ')}` });
+    const ids = data.ids;
+    if (!Array.isArray(ids) || !ids.length || ids.length > MAX_BULK) {
+        throw dnsData.invalid({ ids: `ids must be a list of 1 to ${MAX_BULK} record ids` });
+    }
+    if (ids.some((id) => typeof id !== 'string' || !mongoose.isValidObjectId(id)) || new Set(ids).size !== ids.length) {
+        throw dnsData.invalid({ ids: 'ids must be record ids, each once' });
+    }
+    if (data.dryRun !== undefined && typeof data.dryRun !== 'boolean') throw dnsData.invalid({ dryRun: 'dryRun must be true or false' });
+
+    const standalone = isStandalone(zoneId);
+    if (!standalone && !mongoose.isValidObjectId(zoneId)) throw new HttpError(404, 'Zone not found');
+    const zone = await loadZone(zoneId);
+    zoneService.assertWritable(zone);
+    const filter = { _id: { $in: ids }, zone: zone ? zone._id : null, transient: { $ne: true } };
+    const records = await Record.find(filter).lean();
+    if (records.length !== ids.length) {
+        throw new HttpError(404, `${ids.length - records.length} of the ${ids.length} records were not found here; nothing was changed`);
+    }
+
+    let set = null;
+    let target = null;
+    if (data.action === 'ttl') {
+        if (!('ttl' in data)) throw dnsData.invalid({ ttl: 'ttl is required (null: the TTL of the zone)' });
+        set = { ttl: dnsData.parseTtl(data.ttl) };
+    } else if (data.action === 'enable' || data.action === 'disable') {
+        set = { active: data.action === 'enable' };
+    } else if (data.action === 'move') {
+        target = typeof data.zone === 'string' && mongoose.isValidObjectId(data.zone) ? await Zone.findById(data.zone) : null;
+        const rights = target ? (options.rightsOn ? options.rightsOn(String(target._id)) : 'edit') : 'none';
+        // a zone the caller may not see is "not found", as in the routes
+        if (rights === 'none') throw new HttpError(404, 'Target zone not found');
+        if (rights !== 'edit') throw new HttpError(403, 'You are not allowed to change the target zone');
+        if (zone && String(target._id) === String(zone._id)) throw dnsData.invalid({ zone: 'The records are already in this zone' });
+        zoneService.assertWritable(target);
+        const outside = records.filter((record) => !inside(record.name, target.name));
+        if (outside.length) {
+            throw dnsData.invalid({ zone: `Not inside ${target.name}: ${outside.slice(0, NAMES_SHOWN).map((r) => r.name).join(', ')}` });
+        }
+        const there = await Record.find({ zone: target._id, name: { $in: [...new Set(records.map((r) => r.name))] } }).lean();
+        const key = (r) => `${r.name} ${r.type} ${JSON.stringify(r.data)}`;
+        const existing = new Set(there.map(key));
+        const clashes = records.filter((record) => existing.has(key(record)));
+        if (clashes.length) {
+            throw new HttpError(409, `Already in ${target.name}: ${clashes.slice(0, NAMES_SHOWN).map(describe).join(', ')}; nothing was moved`);
+        }
+        set = { zone: target._id };
+    }
+
+    const result = {
+        action: data.action,
+        count: records.length,
+        names: records.slice(0, NAMES_SHOWN).map(describe),
+        ...(target ? { zone: target.name } : {}),
+    };
+    if (data.dryRun) return { ...result, dryRun: true };
+
+    if (data.action === 'delete') await Record.deleteMany(filter);
+    else await Record.updateMany(filter, { $set: set });
+    if (zone) await zoneService.bumpSerial(zone._id);
+    if (target) await zoneService.bumpSerial(target._id);
+    logService.addInfoLogBasicInfoEntry('DNS records, bulk ', data.action, ': ', records.length, ' in ', zone ? zone.name : 'the standalone records',
+        target ? ` to ${target.name}` : '', ' by ', actor?.username);
+    return result;
+}
+
 module.exports = {
     listRecords,
     getRecord,
     createRecord,
     updateRecord,
     deleteRecord,
+    bulkRecords,
+    BULK_ACTIONS,
+    MAX_BULK,
 };

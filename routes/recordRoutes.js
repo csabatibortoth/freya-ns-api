@@ -1,6 +1,6 @@
 const express = require('express');
 
-const { requireCan } = require('../services/authService/access');
+const { requireCan, rightsOn } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
 const ptrService = require('../services/dnsService/ptrService');
@@ -18,6 +18,13 @@ router.get('/', canRead, async (req, res) => {
 router.post('/', audited('record.create', { kind: 'record' }), canWrite, async (req, res) => {
     const record = await ptrService.createRecordWithPtr(null, req.body, req.user);
     res.status(201).location(`${req.baseUrl}/${record.id}`).json(record);
+});
+
+// Bulk work on selected standalone records (AES-40); a move puts them into a zone the caller may change.
+router.post('/bulk', audited('record.bulk', { kind: 'record' }), canWrite, async (req, res) => {
+    const result = await recordService.bulkRecords(null, req.body, req.user, { rightsOn: rightsOn(req.user) });
+    if (!result.dryRun) res.locals.auditTarget = { name: `${result.action}: ${result.count} record(s)${result.zone ? ` to ${result.zone}` : ''}` };
+    res.json(result);
 });
 
 router.get('/:recordId', canRead, async (req, res) => {

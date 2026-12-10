@@ -719,6 +719,41 @@ function recordPaths(base, tag, parameters, schemaPrefix, what) {
                 responses: responses({ 201: ok('The created record', ref('Record')) }, 400, 403, 404, 409),
             },
         },
+        [`${base}/bulk`]: {
+            parameters,
+            post: {
+                tags: [tag],
+                summary: `Bulk work on selected ${what} (AES-40)`,
+                description: `${WRITERS} \`action\`: \`ttl\` (with \`ttl\`, null for the TTL of the zone), \`enable\`, \`disable\`, \`delete\`, or \`move\` `
+                    + '(with `zone`: the id of a zone you may change; every name must be inside it). 1 to 500 `ids`, each once. Every check runs first: one record '
+                    + 'that is not here (404), a name outside the target zone (400) or a record that is already in the target zone (409) refuses the whole request, '
+                    + 'and nothing is changed. `dryRun: true` runs the checks only. The serial of each changed zone is raised once.',
+                requestBody: body({
+                    type: 'object',
+                    required: ['ids', 'action'],
+                    additionalProperties: false,
+                    properties: {
+                        ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 500 },
+                        action: { type: 'string', enum: ['ttl', 'enable', 'disable', 'delete', 'move'] },
+                        ttl: { type: ['integer', 'null'] },
+                        zone: { type: 'string', description: 'move: the id of the target zone' },
+                        dryRun: { type: 'boolean' },
+                    },
+                }),
+                responses: responses({
+                    200: ok('What was (or, with dryRun, would be) changed', {
+                        type: 'object',
+                        properties: {
+                            action: { type: 'string' },
+                            count: { type: 'integer' },
+                            names: { type: 'array', items: { type: 'string' }, description: 'the first 20, as "name (TYPE)"' },
+                            zone: { type: 'string', description: 'move: the name of the target zone' },
+                            dryRun: { type: 'boolean' },
+                        },
+                    }),
+                }, 400, 403, 404, 409),
+            },
+        },
         [`${base}/{recordId}`]: {
             parameters: [...parameters, RECORD_ID],
             get: {

@@ -116,4 +116,7 @@ function interactive(req, res, next) {
 }
 interactive.authorizes = ['interactive'];
 
-module.exports = { ZONE_RIGHTS, can, tokenAllows, readableZones, requireCan, signedIn, interactive };
+// What a user may do in a zone, as one word: 'none' (they may not even see it), 'read' or 'edit'
+const rightsOn = (user) => (zoneId) => (!can(user, 'zone.read', zoneId) ? 'none' : can(user, 'zone.edit', zoneId) ? 'edit' : 'read');
+
+module.exports = { ZONE_RIGHTS, can, tokenAllows, readableZones, requireCan, rightsOn, signedIn, interactive };

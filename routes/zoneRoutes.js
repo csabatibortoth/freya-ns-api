@@ -1,6 +1,6 @@
 const express = require('express');
 
-const { requireCan, signedIn } = require('../services/authService/access');
+const { requireCan, rightsOn, signedIn } = require('../services/authService/access');
 const { audited } = require('../services/auditService/auditService');
 const recordService = require('../services/dnsService/recordService');
 const ptrService = require('../services/dnsService/ptrService');
@@ -96,6 +96,14 @@ router.get('/:zoneId/records', requireCan('zone.read'), async (req, res) => {
 router.post('/:zoneId/records', audited('record.create', { kind: 'record' }), requireCan('zone.edit'), async (req, res) => {
     const record = await ptrService.createRecordWithPtr(req.params.zoneId, req.body, req.user); // "ptr": true adds the PTR record (AES-39)
     res.status(201).location(`${req.baseUrl}/${record.zone}/records/${record.id}`).json(record);
+});
+
+// Bulk work on selected records (AES-40): change the TTL, switch on or off, delete, or move them to another zone.
+// The right on this zone is checked here; the right on the target zone of a move by the service (rightsOn).
+router.post('/:zoneId/records/bulk', audited('record.bulk', { kind: 'zone', param: 'zoneId' }), requireCan('zone.edit'), async (req, res) => {
+    const result = await recordService.bulkRecords(req.params.zoneId, req.body, req.user, { rightsOn: rightsOn(req.user) });
+    if (!result.dryRun) res.locals.auditTarget = { name: `${result.action}: ${result.count} record(s)${result.zone ? ` to ${result.zone}` : ''}` };
+    res.json(result);
 });
 
 router.get('/:zoneId/records/:recordId', requireCan('zone.read'), async (req, res) => {
