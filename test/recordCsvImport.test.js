@@ -185,3 +185,45 @@ withDb('rights and audit: a reader may not; an import and a preview are audited 
     const missing = await call('ada', 'POST', `/zones/${new mongoose.Types.ObjectId()}/records/import`, { text: 'name,type,value\nr,A,192.0.2.60\n' });
     assert.equal(missing.status, 404);
 });
+
+test('csv: a row that can not be read is marked malformed, under the line where it starts (AES-40 review)', () => {
+    const { rows, problems } = csv.parse('name,type,value\nwww,A,"192.0.2.1"9\nok,A,192.0.2.2\nm,TXT,"a\nb"x\nend,A,"192.0.2.3');
+    assert.deepEqual(rows.map((row) => [row.line, Boolean(row.malformed)]), [[1, false], [2, true], [3, false], [4, true], [6, true]]);
+    assert.deepEqual(problems.map((p) => p.line), [2, 4, 6]);
+});
+
+withDb('a malformed row is in neither the preview nor the import: such rows alone change nothing (AES-40 review)', async () => {
+    const serial = (await Zone.findById(zoneId).lean()).soa.serial;
+    const count = await Record.countDocuments({ zone: zoneId });
+    // "192.0.2.1"9 used to be read as the address 192.0.2.19
+    const file = 'name,type,value\nbad,A,"192.0.2.1"9\nbad2,TXT,"open\n';
+    for (const query of ['?dryRun=true', '']) {
+        const res = await importCsv(file, query);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.equal(res.body.records?.created ?? 0, 0, JSON.stringify(res.body));
+        assert.equal(res.body.records?.updated ?? 0, 0);
+        assert.deepEqual(res.body.problems.map((p) => p.line), [2, 3]);
+    }
+    assert.equal(await Record.countDocuments({ zone: zoneId }), count);
+    assert.equal((await Zone.findById(zoneId).lean()).soa.serial, serial);
+    const head = await importCsv('name,"type"x,value\nwww,A,192.0.2.1\n');
+    assert.equal(head.status, 400, 'a first row that can not be read: the file is refused');
+});
+
+withDb('an overwrite keeps the schedule and the state the file does not give (AES-40 review)', async () => {
+    const until = new Date(Date.now() + 3600000).toISOString();
+    for (const json of [{ name: 'cut', type: 'A', data: { target: '192.0.2.77' }, activeUntil: until }, { name: 'off', type: 'A', data: { target: '192.0.2.78' }, active: false }]) {
+        const res = await call('ada', 'POST', `/zones/${zoneId}/records`, { json });
+        assert.equal(res.status, 201, JSON.stringify(res.body));
+    }
+    const res = await importCsv('name,type,value,ttl\ncut,A,192.0.2.77,600\noff,A,192.0.2.78,600\n', '?existing=overwrite');
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(res.body.records.updated, 2, JSON.stringify(res.body));
+    const cut = await Record.findOne({ zone: zoneId, name: 'cut.csv.example' }).lean();
+    assert.equal(cut.ttl, 600, 'the TTL follows the file');
+    assert.equal(cut.activeUntil?.toISOString(), until, 'the planned end is kept');
+    assert.equal(cut.active, true);
+    assert.equal((await Record.findOne({ zone: zoneId, name: 'off.csv.example' }).lean()).active, false, 'switched off: kept');
+    await importCsv('name,type,value,active\noff,A,192.0.2.78,yes\n', '?existing=overwrite');
+    assert.equal((await Record.findOne({ zone: zoneId, name: 'off.csv.example' }).lean()).active, true, 'a file that gives the state sets it');
+});

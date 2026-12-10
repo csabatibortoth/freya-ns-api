@@ -155,3 +155,39 @@ withDb('rights and audit: a reader may not; a template and its preview are audit
     const events = await AuditEvent.find({}).sort({ at: 1 }).lean();
     assert.deepEqual(events.map((e) => [e.action, e.outcome]), [['record.template', 'denied'], ['record.templatePreview', 'ok']]);
 });
+
+withDb('a DKIM private key (or a key too short) is refused, never repeated, nothing written (AES-40 review)', async () => {
+    const crypto = require('crypto');
+    const made = await call('ada', 'POST', '/zones', { name: 'key.example', soa: { host: 'ns1.key.example' } });
+    zones['key.example'] = made.body.id;
+    const before = await recordsOf('key.example');
+    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+    const short = crypto.generateKeyPairSync('rsa', { modulusLength: 512 }).publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    const keys = [privateKey.export({ type: 'pkcs8', format: 'der' }).toString('base64'), privateKey.export({ type: 'pkcs1', format: 'der' }).toString('base64'), short];
+    for (const key of keys) {
+        for (const query of ['?dryRun=true', '']) {
+            const res = await apply('key.example', { template: 'mail', values: { dkimSelector: 's1', dkimKey: key } }, query);
+            assert.equal(res.status, 400, JSON.stringify(res.body).slice(0, 200));
+            assert.ok(res.body.details?.['values.dkimKey'], JSON.stringify(res.body).slice(0, 200));
+            assert.ok(!JSON.stringify(res.body).includes(key.slice(40, 80)), 'the key is not in the answer');
+        }
+    }
+    assert.deepEqual(await recordsOf('key.example'), before, 'nothing written');
+    const good = await apply('key.example', { template: 'mail', values: { dkimSelector: 's1', dkimKey: DKIM_KEY } }, '?dryRun=true');
+    assert.equal(good.status, 200, 'a public key is taken');
+});
+
+withDb('two mail templates at once with other SPF and DMARC values: one SPF and one DMARC record (AES-40 review)', async () => {
+    const made = await call('ada', 'POST', '/zones', { name: 'race.example', soa: { host: 'ns1.race.example' } });
+    zones['race.example'] = made.body.id;
+    const answers = await Promise.all([
+        apply('race.example', { template: 'mail', values: { spf: 'v=spf1 mx -all', policy: 'none' } }),
+        apply('race.example', { template: 'mail', values: { spf: 'v=spf1 a mx -all', policy: 'reject' } }),
+        apply('race.example', { template: 'mail', values: { spf: 'v=spf1 ip4:192.0.2.1 -all', policy: 'quarantine' } }),
+    ]);
+    for (const res of answers) assert.equal(res.status, 200, JSON.stringify(res.body));
+    const txt = (await Record.find({ zone: zones['race.example'], type: 'TXT' }).lean()).map((r) => r.data.target);
+    assert.equal(txt.filter((value) => /^v=spf1/i.test(value)).length, 1, txt.join(' | '));
+    assert.equal(txt.filter((value) => /^v=DMARC1/i.test(value)).length, 1, txt.join(' | '));
+    assert.equal(answers.filter((res) => res.body.problems.some((p) => p.skipped)).length, 2, 'the other two were told');
+});

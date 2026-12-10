@@ -259,7 +259,12 @@ class Import {
             return 'created';
         }
         if (!this.overwrite) return 'skipped';
-        await recordService.updateRecord(zoneId, found.id, { ttl: item.ttl ?? null, active: true, activeFrom: null, activeUntil: null, ...restoredState(item) }, this.actor, this.options(this.dryRun ? { ...inZone, doc: found } : {}));
+        // A backup is the whole state of a record: what it does not say is the default. An import of records only (CSV,
+        // templates: AES-40) can not say whether the record is on or planned: its state and schedule are kept unless given.
+        const change = this.recordsOnly
+            ? { ttl: item.ttl ?? null, ...pick(item, ['active']) }
+            : { ttl: item.ttl ?? null, active: true, activeFrom: null, activeUntil: null, ...restoredState(item) };
+        await recordService.updateRecord(zoneId, found.id, change, this.actor, this.options(this.dryRun ? { ...inZone, doc: found } : {}));
         return 'updated';
     }
 
@@ -424,6 +429,7 @@ async function importData(document, query = {}, actor) {
 async function importRecords(zone, items, query = {}, actor) {
     const { existing, dryRun } = importQuery(query);
     const run = new Import(existing, actor, dryRun);
+    run.recordsOnly = true;
     await run.section('records', items, (item) => `${item.line ? `line ${item.line}: ` : ''}${item.type} ${item.name}`, (item) => run.record(item, zone));
     logService.addSecurityLogInfoEntry(run.dryRun ? 'Record import dry run (existing: ' : 'Record import (existing: ', existing, ') into ', zone.name, ' by ', actor?.username);
     return run.report;
