@@ -400,13 +400,13 @@ async function importData(document, query = {}, actor) {
     return run.report;
 }
 
-// The records of one zone (zone: its document), as the CSV import of records reads them (AES-40): the same checks,
-// "existing" and dry run as the import of an export, and the same report. items: [{ line, name, type, data, ttl?,
-// active? }]; an error names the line of the file.
+// The records of one zone (zone: its document), from the CSV import or a record template (AES-40): the same checks,
+// "existing" and dry run as the import of an export, and the same report. items: [{ line?, name, type, data, ttl?,
+// active? }]; an error names the line of the file when there is one.
 async function importRecords(zone, items, query = {}, actor) {
     const { existing, dryRun } = importQuery(query);
     const run = new Import(existing, actor, dryRun);
-    await run.section('records', items, (item) => `line ${item.line}: ${item.type} ${item.name}`, (item) => run.record(item, zone));
+    await run.section('records', items, (item) => `${item.line ? `line ${item.line}: ` : ''}${item.type} ${item.name}`, (item) => run.record(item, zone));
     logService.addSecurityLogInfoEntry(run.dryRun ? 'Record import dry run (existing: ' : 'Record import (existing: ', existing, ') into ', zone.name, ' by ', actor?.username);
     return run.report;
 }

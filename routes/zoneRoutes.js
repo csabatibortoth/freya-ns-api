@@ -8,6 +8,7 @@ const zoneService = require('../services/dnsService/zoneService');
 const zoneChecks = require('../services/dnsService/zoneChecks');
 const dnssecService = require('../services/dnsService/dnssecService');
 const zoneFileService = require('../services/dnsService/zoneFileService');
+const recordTemplates = require('../services/dnsService/recordTemplates');
 const config = require('../config/config');
 
 // Signing in is enforced for the whole API in app.js.
@@ -114,6 +115,15 @@ const auditRecordImport = (req, res, next) => (req.query.dryRun === 'true' ? asR
 auditRecordImport.auditAction = asRecordImport.auditAction; // the mark the route inventory test looks for
 router.post('/:zoneId/records/import', auditRecordImport, requireCan('zone.edit'), express.text({ type: () => true, limit: '5mb' }), async (req, res) => {
     res.json(await zoneFileService.importRecordsCsv(req.params.zoneId, req.body, req.query, req.user));
+});
+
+// Records from a template (AES-40): web or mail setup; dryRun=true is the preview, existing as the imports
+const asTemplate = audited('record.template', { kind: 'zone', param: 'zoneId' });
+const asTemplatePreview = audited('record.templatePreview', { kind: 'zone', param: 'zoneId' });
+const auditTemplate = (req, res, next) => (req.query.dryRun === 'true' ? asTemplatePreview : asTemplate)(req, res, next);
+auditTemplate.auditAction = asTemplate.auditAction; // the mark the route inventory test looks for
+router.post('/:zoneId/records/template', auditTemplate, requireCan('zone.edit'), async (req, res) => {
+    res.json(await recordTemplates.applyTemplate(req.params.zoneId, req.body, req.query, req.user));
 });
 
 router.get('/:zoneId/records/:recordId', requireCan('zone.read'), async (req, res) => {

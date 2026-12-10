@@ -1368,6 +1368,30 @@ const paths = {
             responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403, 404, 409),
         },
     },
+    '/zones/{zoneId}/records/template': {
+        post: {
+            tags: ['Zone records'],
+            summary: 'Add the records of a web or mail setup (AES-40)',
+            description:
+                'Requires the right to change the zone. `template: "web"` with `values: { ipv4?, ipv6?, www? }` (one address is needed): A/AAAA at the zone and www as a CNAME to it. ' +
+                '`template: "mail"` with `values: { host?, ipv4?, ipv6?, spf?, policy?, report?, dkimSelector?, dkimKey? }`: MX at the zone to host (default mail.<zone>), ' +
+                'its address when host is inside the zone, SPF (default `v=spf1 mx -all`), DMARC at `_dmarc` (policy none, quarantine or reject; reports to `report`), ' +
+                'and DKIM at `<dkimSelector>._domainkey` (both or neither). A zone that has a different SPF or DMARC record keeps it: the template\'s is left out and listed in `problems`. ' +
+                'The records go through the import of records: the same report, `existing` and `dryRun` (the preview), with `list` (the records of the template).',
+            parameters: [
+                ZONE_ID,
+                queryParam('existing', { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' }, 'What happens to a record that is there already'),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'The preview: every check, the same report, nothing is written'),
+            ],
+            requestBody: body({
+                type: 'object',
+                required: ['template'],
+                additionalProperties: false,
+                properties: { template: { type: 'string', enum: ['web', 'mail'] }, values: { type: 'object' } },
+            }),
+            responses: responses({ 200: ok('What was done, the records of the template and the problems', ref('ImportReport')) }, 400, 403, 404, 409),
+        },
+    },
     '/zones/{zoneId}/export': {
         get: {
             tags: ['Export and import'],
