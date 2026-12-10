@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.19.1. It is the administrative
+Management API for the Freya DNS server, version 2.19.2. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1351,7 +1351,7 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
-### 2.19.2 (not released yet)
+### 2.19.2
 
 - **A zone file import keeps what the file can not say** (AES-122): `POST /zones/import` with `existing=overwrite`
   keeps a record's state (switched off by hand) and its schedule (`activeFrom`, `activeUntil`), as the CSV import does
