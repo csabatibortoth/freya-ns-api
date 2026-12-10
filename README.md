@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.18.0. It is the administrative
+Management API for the Freya DNS server, version 2.19.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1348,6 +1348,10 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 ```
 
 ## Release notes
+
+### 2.19.0 (not released yet)
+
+- **Records on a schedule, low TTLs** (AES-42): see below.
 
 ### 2.18.0
 
