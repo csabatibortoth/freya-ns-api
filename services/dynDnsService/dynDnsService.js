@@ -65,7 +65,9 @@ async function status() {
 }
 
 // Why the name can not get addresses from a credential, or null. Read inside the transaction.
-async function problemAt(zone, name) {
+// types: the address types asked for; a record of them at the name with a planned switch (AES-42) belongs to its
+// schedule, not to dynamic DNS: refused here, and the record service refuses a plan on a name enrolled here.
+async function problemAt(zone, name, types) {
     if (!zone) return 'its zone is gone';
     if (zone.secondary) return `${zone.name} is a secondary zone`;
     if (name !== zone.name && !name.endsWith(`.${zone.name}`)) return `it is not inside ${zone.name}`;
@@ -74,8 +76,15 @@ async function problemAt(zone, name) {
     for (let at = name; at !== zone.name; at = at.slice(at.indexOf('.') + 1)) between.push(at);
     if (between.length && (await Record.exists({ zone: zone._id, type: 'NS', name: { $in: between } }))) return `${name} is delegated (an NS record at or above it)`;
     if (await Record.exists({ name, type: 'CNAME' })) return `${name} is a CNAME`;
+    if (await Record.exists({ zone: zone._id, name, type: { $in: types }, ...PLANNED })) return `${name} has a record with a planned switch on or off`;
     return null;
 }
+
+// A record with something planned (AES-42)
+const PLANNED = { $or: [{ activeFrom: { $type: 'date' } }, { activeUntil: { $type: 'date' } }] };
+
+/** A credential that updates the name and type in the zone: the owner of that RRset (for the record service) */
+const enrolled = (zoneId, name, type) => Credential.exists({ zone: zoneId, name, types: type });
 
 function parseTypes(types) {
     if (!Array.isArray(types) || !types.length || types.some((type) => !TYPES.includes(type)) || new Set(types).size !== types.length) {
@@ -113,7 +122,7 @@ async function create(data, user) {
         zoneService.assertWritable(zone);
         const name = dnsData.parseOwnerName(data.name, zone.name);
         if (name.startsWith('*')) throw dnsData.invalid({ name: 'a wildcard name can not be updated dynamically' });
-        const problem = await problemAt(zone, name);
+        const problem = await problemAt(zone, name, types);
         if (problem) throw new HttpError(409, `${name} can not get its addresses dynamically: ${problem}`);
         if ((await Credential.countDocuments({ zone: zone._id })) >= MAX_PER_ZONE) {
             throw new HttpError(409, `${zone.name} has ${MAX_PER_ZONE} dynamic DNS credentials already: revoke one first`);
@@ -226,7 +235,7 @@ async function update({ authorization, ip, query = {} }) {
         const outcome = await storage.zoneWrite([String(credential.zone)], async () => {
             const now = new Date();
             const zone = await Zone.findById(credential.zone).lean();
-            const problem = await problemAt(zone, credential.name);
+            const problem = await problemAt(zone, credential.name, types);
             if (problem) return { answer: 'nohost', status: 400, problem };
             const current = await Record.find({ zone: zone._id, name: credential.name, type: { $in: types }, transient: { $ne: true } }).lean();
             const same = asked.list.every(({ type, target }) => {
@@ -284,4 +293,4 @@ async function update({ authorization, ip, query = {} }) {
 /** Deletes the credentials of a zone that is deleted: in its transaction (zoneService.deleteZone). */
 const removeOfZone = (zoneId) => Credential.deleteMany({ zone: zoneId });
 
-module.exports = { enabled, status, create, list, remove, update, removeOfZone, MAX_PER_ZONE, WAIT_MS };
+module.exports = { enabled, status, create, list, remove, update, removeOfZone, enrolled, MAX_PER_ZONE, WAIT_MS };

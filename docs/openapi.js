@@ -116,7 +116,7 @@ const recordInput = (name, required) => ({
         data: RECORD_DATA,
         ttl: { ...TTL, nullable: true, description: 'In seconds; `null` for the default' },
         active: { type: 'boolean', default: true },
-        activeFrom: { type: 'string', format: 'date-time', nullable: true, description: 'Switch the record on at this time (AES-42): with its offset or Z, in the future; until then it is off. `null`: nothing planned. Done within a minute, as a change of the zone (the serial rises), then cleared' },
+        activeFrom: { type: 'string', format: 'date-time', nullable: true, description: 'Switch the record on at this time (AES-42): with its offset or Z, in the future; until then it is off, and `active: true` switches it on now and cancels the start. `null`: nothing planned. Done within a minute, as a change of the zone (the serial rises), then cleared. 409 for an A or AAAA record that dynamic DNS updates' },
         activeUntil: { type: 'string', format: 'date-time', nullable: true, description: 'Switch the record off at this time; after `activeFrom` when both are given. A time sent back unchanged is kept' },
         ...(required ? {
             ptr: {

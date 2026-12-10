@@ -1,7 +1,7 @@
 // Records on a schedule and low TTLs (AES-42): activeFrom and activeUntil through the API, the schedule that switches
 // them as a change of the zone (serial, audit), the backup that keeps the plan, and the zone check of a low TTL kept for
 // long. Against the real app and a real MongoDB (FREYA_TEST_MONGO), in a database of its own; skipped without a server.
-process.env.FREYA_LOGGING_ENABLED = 'false';
+Object.assign(process.env, { FREYA_LOGGING_ENABLED: 'false', FREYA_DYNDNS_ENABLED: 'true' });
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const mongoose = require('mongoose');
@@ -12,7 +12,7 @@ const PASSWORD = 'record-schedule-pass-1';
 
 let up = false;
 let server, base, token, Zone, Record, AuditEvent, auditService, schedule, backup;
-let zoneId;
+let zoneId, replicaSet, zoneService;
 
 test.before(async () => {
     try {
@@ -27,6 +27,8 @@ test.before(async () => {
     auditService = require('../services/auditService/auditService');
     schedule = require('../services/recordScheduleService/recordScheduleService');
     backup = require('../services/backupService/backupService');
+    zoneService = require('../services/dnsService/zoneService');
+    replicaSet = await require('../services/storageService').replicaSet();
     const authService = require('../services/authService/authService');
     const User = require('../model/mongoDB/userModel');
     const { createApp } = require('../app');
@@ -100,10 +102,10 @@ withDb('the schedule switches due records on and off as a change of the zone, on
     const both = (await add('both', { activeFrom: later(5), activeUntil: later(6) })).body;
     const notYet = (await add('notyet', { activeUntil: later(60) })).body;
     const before = await serial();
-    assert.equal(await schedule.applyDue(new Date(Date.now() + 2 * 60000)), 0, 'nothing due yet');
+    assert.equal((await schedule.applyDue(new Date(Date.now() + 2 * 60000))).count, 0, 'nothing due yet');
     assert.equal(await serial(), before, 'no change, no serial');
 
-    const count = await schedule.applyDue(new Date(Date.now() + 10 * 60000));
+    const { count } = await schedule.applyDue(new Date(Date.now() + 10 * 60000));
     assert.equal(count, 4, 'on: on and both; off: off and both');
     const state = async (record) => {
         const doc = await Record.findById(record.id).lean();
@@ -115,7 +117,7 @@ withDb('the schedule switches due records on and off as a change of the zone, on
     assert.equal((await state(notYet))[0], true);
     assert.ok(await serial() > before, 'the serial is raised, so secondaries follow');
     const raised = await serial();
-    assert.equal(await schedule.applyDue(new Date(Date.now() + 10 * 60000)), 0, 'done once: the times are cleared');
+    assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 0, 'done once: the times are cleared');
     assert.equal(await serial(), raised);
     await auditService.settled();
     const event = await AuditEvent.findOne({ action: 'record.schedule' }).lean();
@@ -128,7 +130,7 @@ withDb('the schedule switches due records on and off as a change of the zone, on
 withDb('standalone records follow their schedule too', async () => {
     const res = await call('POST', '/records', { name: 'lone.example', type: 'A', data: { target: '192.0.2.20' }, activeUntil: later(5) });
     assert.equal(res.status, 201, JSON.stringify(res.body));
-    assert.equal(await schedule.applyDue(new Date(Date.now() + 10 * 60000)), 1);
+    assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 1);
     assert.equal((await Record.findById(res.body.id).lean()).active, false);
 });
 
@@ -163,4 +165,107 @@ withDb('zone check: a low TTL of its own kept for a week is reported; a fresh on
     const found = res.body.items.filter((problem) => problem.code === 'ttl-low');
     assert.deepEqual(found.map((problem) => [problem.name, problem.severity]), [['low.plan.example', 'warning']]);
     assert.match(found[0].message, /TTL of 60 s for 10 days/);
+});
+
+withDb('switched on by hand, a start still to come is cancelled; bulk enable too; bulk disable keeps the plan', async () => {
+    const one = (await add('hand', { activeFrom: later(30) })).body;
+    const kept = await call('PATCH', `/zones/${zoneId}/records/${one.id}`, { active: false, activeFrom: one.activeFrom, ttl: 120 });
+    assert.deepEqual([kept.body.active, kept.body.activeFrom], [false, one.activeFrom], 'saved as it was: still planned');
+    const on = await call('PATCH', `/zones/${zoneId}/records/${one.id}`, { active: true });
+    assert.deepEqual([on.body.active, on.body.activeFrom], [true, null], 'on now: the start is cancelled');
+    const two = (await add('bulkon', { activeFrom: later(30) })).body;
+    const three = (await add('bulkoff', { activeFrom: later(30), activeUntil: later(60) })).body;
+    assert.equal((await call('POST', `/zones/${zoneId}/records/bulk`, { ids: [two.id], action: 'enable' })).status, 200);
+    assert.deepEqual(await Record.findById(two.id).select('active activeFrom -_id').lean(), { active: true, activeFrom: null });
+    assert.equal((await call('POST', `/zones/${zoneId}/records/bulk`, { ids: [three.id], action: 'disable' })).status, 200);
+    const off = await Record.findById(three.id).lean();
+    assert.equal(off.active, false);
+    assert.ok(off.activeFrom && off.activeUntil, 'off keeps the plan');
+});
+
+withDb('a switch is done only while the record still has the time that was read: an extension or a cancellation meanwhile wins', async () => {
+    const own = (await call('POST', '/zones', { name: 'race-plan.example', soa: { host: 'ns1.race-plan.example' } })).body;
+    const path = `/zones/${own.id}/records`;
+    const record = (await call('POST', path, { name: 'race', type: 'A', data: { target: '192.0.2.40' }, activeUntil: later(5) })).body;
+    const seen = await Record.findById(record.id).select('name type activeFrom activeUntil').lean();
+    const at = new Date(Date.now() + 10 * 60000);
+    // an editor moves the end after the scheduler read it
+    const moved = later(120);
+    assert.equal((await call('PATCH', `${path}/${record.id}`, { activeUntil: moved })).status, 200);
+    assert.deepEqual(await schedule.applyRecord(seen, at), { on: false, off: false });
+    let now = await Record.findById(record.id).lean();
+    assert.deepEqual([now.active, now.activeUntil.toISOString()], [true, moved], 'the extension stands');
+    // and a cancellation
+    const seenAgain = await Record.findById(record.id).select('name type activeFrom activeUntil').lean();
+    assert.equal((await call('PATCH', `${path}/${record.id}`, { activeUntil: null })).status, 200);
+    assert.deepEqual(await schedule.applyRecord(seenAgain, new Date(Date.now() + 200 * 60000)), { on: false, off: false });
+    now = await Record.findById(record.id).lean();
+    assert.deepEqual([now.active, now.activeUntil], [true, null], 'the cancellation stands');
+    const ownSerial = async () => (await Zone.findById(own.id).lean()).soa.serial;
+    const serialBefore = await ownSerial();
+    await schedule.applyDue(new Date(Date.now() + 200 * 60000));
+    assert.equal(await ownSerial(), serialBefore, 'nothing switched in this zone: no serial');
+});
+
+withDb('a zone that fails does not hold up another: its end is done and its serial raised; the failed one is retried', async () => {
+    const other = await call('POST', '/zones', { name: 'other-plan.example', soa: { host: 'ns1.other-plan.example' } });
+    assert.equal(other.status, 201);
+    const bad = (await add('stuck', { activeUntil: later(5) })).body;
+    const good = (await call('POST', `/zones/${other.body.id}/records`, { name: 'gone', type: 'A', data: { target: '192.0.2.30' }, activeUntil: later(5) })).body;
+    const otherSerial = async () => (await Zone.findById(other.body.id).lean()).soa.serial;
+    const before = await otherSerial();
+    const original = zoneService.bumpSerial;
+    zoneService.bumpSerial = async (id) => {
+        if (String(id) === zoneId) throw new Error('injected failure');
+        return original(id);
+    };
+    let result;
+    try {
+        result = await schedule.applyDue(new Date(Date.now() + 10 * 60000));
+    } finally {
+        zoneService.bumpSerial = original;
+    }
+    assert.equal(result.failed, 1);
+    assert.equal((await Record.findById(good.id).lean()).active, false, 'the other zone: switched off');
+    assert.ok(await otherSerial() > before, 'and its serial raised');
+    if (replicaSet) {
+        // the failed zone's transaction was rolled back: still due, done by the next run
+        assert.ok((await Record.findById(bad.id).lean()).activeUntil, 'still planned');
+        assert.equal((await schedule.applyDue(new Date(Date.now() + 10 * 60000))).count, 1);
+        assert.equal((await Record.findById(bad.id).lean()).active, false);
+    }
+});
+
+withDb('one run does at most MAX_PER_RUN records, the ends first and the oldest first', async () => {
+    assert.equal(schedule.MAX_PER_RUN, 500);
+    const due = new Date(Date.now() - 60000);
+    const docs = Array.from({ length: 510 }, (_, index) => ({
+        zone: new mongoose.Types.ObjectId(zoneId), name: `bulk${index}.plan.example`, type: 'A', data: { target: `198.51.100.${index % 250}` },
+        ttl: null, active: true, transient: false, activeFrom: null, activeUntil: new Date(due.getTime() - index * 1000), createdAt: due, updatedAt: due,
+    }));
+    await Record.collection.insertMany(docs);
+    const first = await schedule.applyDue(new Date());
+    assert.equal(first.count, 500);
+    const left = await Record.find({ name: /^bulk\d+\.plan\.example$/, activeUntil: { $ne: null } }).select('name').lean();
+    assert.deepEqual(left.map((doc) => doc.name).sort(), ['bulk0.plan.example', 'bulk1.plan.example', 'bulk2.plan.example', 'bulk3.plan.example', 'bulk4.plan.example', 'bulk5.plan.example', 'bulk6.plan.example', 'bulk7.plan.example', 'bulk8.plan.example', 'bulk9.plan.example'], 'the 10 newest wait');
+    assert.equal((await schedule.applyDue(new Date())).count, 10);
+});
+
+withDb('dynamic DNS and a plan exclude each other on an address RRset, both ways', async (t) => {
+    if (!replicaSet) return t.skip('dynamic DNS needs a replica set');
+    // enrolled first: a plan is refused
+    const enrolled = await call('POST', '/dyndns/credentials', { zone: zoneId, name: 'home', types: ['A'] });
+    assert.equal(enrolled.status, 201, JSON.stringify(enrolled.body));
+    const refused = await add('home', { activeUntil: later(30) });
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    const plain = await add('home');
+    assert.equal(plain.status, 201, 'without a plan it is fine');
+    assert.equal((await call('PATCH', `/zones/${zoneId}/records/${plain.body.id}`, { activeUntil: later(30) })).status, 409);
+    const aaaa = await call('POST', `/zones/${zoneId}/records`, { name: 'home', type: 'AAAA', data: { target: '2001:db8::1' }, activeUntil: later(30) });
+    assert.equal(aaaa.status, 201, 'another type is not enrolled');
+    // planned first: enrolling is refused
+    await add('office', { activeFrom: later(30) });
+    const office = await call('POST', '/dyndns/credentials', { zone: zoneId, name: 'office', types: ['A'] });
+    assert.equal(office.status, 409, JSON.stringify(office.body));
+    assert.match(office.body.message ?? office.body.error ?? JSON.stringify(office.body), /planned switch/);
 });

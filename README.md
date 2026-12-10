@@ -707,7 +707,7 @@ meaning as for `GET /users`.
 | `data` | required | The value of the record; its fields depend on the type |
 | `ttl` | `null` | TTL in seconds; `null` means the TTL of the zone |
 | `active` | `true` | An inactive record is kept, but is not meant to be served |
-| `activeFrom` | `null` | Switch the record on at this time (since 2.19.0): an ISO 8601 date and time with its offset (`2026-12-18T17:00:00+01:00`) or `Z`, in the future. Until then the record is off |
+| `activeFrom` | `null` | Switch the record on at this time (since 2.19.0): an ISO 8601 date and time with its offset (`2026-12-18T17:00:00+01:00`) or `Z`, in the future. Until then the record is off; `active: true` (by hand, or the bulk *enable*) switches it on now and cancels the start. Refused (409) for an A or AAAA record that dynamic DNS updates, and dynamic DNS refuses a name whose records have a plan |
 | `activeUntil` | `null` | Switch the record off at this time ("this name points here until Friday"); after `activeFrom` when both are given |
 | `ptr` | `false` | Only when creating an A or AAAA record: `true` also creates the PTR record in the most specific active reverse zone of this server (since 2.17.0) |
 
@@ -1356,8 +1356,11 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 - **Records on a schedule** (AES-42): `activeFrom` and `activeUntil` of a record switch it on and off at those times.
   Every minute the server does what is due, zone by zone, as a change of the zone: under the zone guard, the serial
   raised once (the secondaries follow), audited as `record.schedule` by the server. The time is cleared when it is
-  done; a server that was down does it when it is back. A backup keeps the plan; a time that passed since is done on
-  restore. An embedding server starts `recordScheduleService.startSchedule()` with the others.
+  done; a server that was down does it when it is back. Each switch is done only while the record still has the time
+  that was read, so an edit meanwhile wins; a zone that fails is left for the next run (the others go on); one run does
+  at most 500 records, the ends first and the oldest first. Switching a record on by hand cancels a start still to come.
+  Dynamic DNS and a plan exclude each other on an address RRset (409 both ways). A backup keeps the plan; a time that
+  passed since is done on restore. An embedding server starts `recordScheduleService.startSchedule()` with the others.
 - **A low TTL kept for long** (AES-42): the zone checks report `ttl-low`, a record with a TTL of its own under 300 s
   that has not changed for 7 days.
 

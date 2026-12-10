@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const Record = require('../../model/mongoDB/recordModel');
 const Zone = require('../../model/mongoDB/zoneModel');
+const DynDnsCredential = require('../../model/mongoDB/dynDnsCredentialModel');
 const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
@@ -81,7 +82,8 @@ async function getRecord(zoneId, recordId) {
 }
 
 // The schedule of a record (AES-42): activeFrom and activeUntil of data, when given. A new time must be in the future (a
-// time sent back unchanged is kept); until must be after from. A record that gets a start is off until then.
+// time sent back unchanged is kept); until must be after from. A record with a start still to come is off: it gets a
+// start, it is switched off; it is switched on by hand (active: true), the start is cancelled.
 function applySchedule(record, data) {
     for (const field of ['activeFrom', 'activeUntil']) {
         if (data[field] === undefined) continue;
@@ -93,7 +95,21 @@ function applySchedule(record, data) {
     if (record.activeFrom && record.activeUntil && record.activeUntil <= record.activeFrom) {
         throw dnsData.invalid({ activeUntil: 'activeUntil must be after activeFrom' });
     }
-    if (record.activeFrom && record.isModified('activeFrom')) record.active = false;
+    if (record.activeFrom) {
+        if (record.isModified('activeFrom')) record.active = false;
+        else if (data.active === true) record.activeFrom = null;
+    }
+}
+
+// An address RRset that dynamic DNS updates belongs to it: a plan there is refused (and dynamic DNS refuses a name whose
+// records have a plan). Both are checked under the zone guard. A move into a zone counts as a record there.
+async function assertNotDynDns(records, zone) {
+    for (const record of records) {
+        if (!zone || !(record.activeFrom || record.activeUntil) || !['A', 'AAAA'].includes(record.type)) continue;
+        if (await DynDnsCredential.exists({ zone: zone._id, name: record.name, types: record.type })) {
+            throw new HttpError(409, `${record.name} (${record.type}) is updated by dynamic DNS: it can not be switched on or off at a planned time`);
+        }
+    }
 }
 
 // data: { name, type, data, ttl?, active?, activeFrom?, activeUntil? }
@@ -115,6 +131,7 @@ async function createRecordNow(zoneId, data, actor, options = {}) {
     applySchedule(record, data);
 
     await assertPlacement(record, options.planned);
+    await assertNotDynDns([record], zone);
     if (options.dryRun) {
         await record.validate();
         return record;
@@ -147,6 +164,7 @@ async function updateRecordNow(zoneId, recordId, data, actor, options = {}) {
     }
 
     if (record.isModified('name')) await assertPlacement(record, options.planned);
+    await assertNotDynDns([record], zone);
     if (options.dryRun) {
         await record.validate();
         return record;
@@ -208,7 +226,8 @@ async function bulkRecordsNow(zoneId, data, actor, options = {}) {
         if (!('ttl' in data)) throw dnsData.invalid({ ttl: 'ttl is required (null: the TTL of the zone)' });
         set = { ttl: dnsData.parseTtl(data.ttl) };
     } else if (data.action === 'enable' || data.action === 'disable') {
-        set = { active: data.action === 'enable' };
+        // switched on by hand: a start still to come is cancelled, as for one record (AES-42); off keeps the plan
+        set = data.action === 'enable' ? { active: true, activeFrom: null } : { active: false };
     } else if (data.action === 'move') {
         target = typeof data.zone === 'string' && mongoose.isValidObjectId(data.zone) ? await Zone.findById(data.zone) : null;
         const rights = target ? (options.rightsOn ? options.rightsOn(String(target._id)) : 'edit') : 'none';
@@ -228,6 +247,7 @@ async function bulkRecordsNow(zoneId, data, actor, options = {}) {
         if (clashes.length) {
             throw new HttpError(409, `Already in ${target.name}: ${clashes.slice(0, NAMES_SHOWN).map(describe).join(', ')}; nothing was moved`);
         }
+        await assertNotDynDns(records, target);
         set = { zone: target._id };
     }
 
