@@ -20,7 +20,7 @@ async function importZone(source, query, actor) {
     const parsed = zoneFile.parse(source, { origin: query.origin });
     const document = zoneFile.toDocument(parsed);
     const report = document.data.zones.length
-        ? await require('../backupService/backupService').importData(document, { existing: query.existing, dryRun: query.dryRun }, actor)
+        ? await require('../backupService/backupService').importData(document, { existing: query.existing, dryRun: query.dryRun }, actor, { recordsOnly: true })
         : { existing: query.existing ?? 'skip', ...(query.dryRun === 'true' ? { dryRun: true } : {}), errors: [] };
     return { ...report, zone: parsed.origin, readRecords: parsed.records.length, problems: parsed.problems };
 }
