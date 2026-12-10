@@ -5,6 +5,7 @@ const Zone = require('../../model/mongoDB/zoneModel');
 const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
+const storage = require('../storageService');
 const dnsData = require('./dnsData');
 const zoneService = require('./zoneService');
 
@@ -81,7 +82,7 @@ async function getRecord(zoneId, recordId) {
 
 // data: { name, type, data, ttl?, active? }
 // options: { dryRun, zone (one that a dry run would have created), planned }
-async function createRecord(zoneId, data, actor, options = {}) {
+async function createRecordNow(zoneId, data, actor, options = {}) {
     dnsData.assertOnly(data, ['name', 'type', 'data', 'ttl', 'active']);
     const zone = options.zone ?? (await loadZone(zoneId));
     zoneService.assertWritable(zone);
@@ -108,7 +109,7 @@ async function createRecord(zoneId, data, actor, options = {}) {
 }
 
 // data: { name?, data?, ttl?, active? } - the fields of data that are left out keep their value.
-async function updateRecord(zoneId, recordId, data, actor, options = {}) {
+async function updateRecordNow(zoneId, recordId, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'type' in data) {
         throw new HttpError(400, 'The type of a record cannot be changed; delete it and create a new one');
     }
@@ -138,7 +139,7 @@ async function updateRecord(zoneId, recordId, data, actor, options = {}) {
     return record.toJSON();
 }
 
-async function deleteRecord(zoneId, recordId, actor) {
+async function deleteRecordNow(zoneId, recordId, actor) {
     const record = await findRecord(zoneId, recordId);
     zoneService.assertWritable(await loadZone(zoneId));
     await record.deleteOne();
@@ -161,7 +162,7 @@ const inside = (name, zoneName) => name === zoneName || name.endsWith(`.${zoneNa
 // Every check runs before anything is written: one missing record, a name outside the target zone or a record that
 // is already there refuses the whole request. Then one write, and the serial of each changed zone is raised once.
 // Returns { action, count, names (at most NAMES_SHOWN), zone? (target name), dryRun? }.
-async function bulkRecords(zoneId, data, actor, options = {}) {
+async function bulkRecordsNow(zoneId, data, actor, options = {}) {
     dnsData.assertOnly(data, ['ids', 'action', 'ttl', 'zone', 'dryRun']);
     if (!BULK_ACTIONS.includes(data.action)) throw dnsData.invalid({ action: `action must be one of: ${BULK_ACTIONS.join(', ')}` });
     const ids = data.ids;
@@ -228,6 +229,21 @@ async function bulkRecords(zoneId, data, actor, options = {}) {
         target ? ` to ${target.name}` : '', ' by ', actor?.username);
     return result;
 }
+
+// The writers below change the records of a zone as one change, under the zone guard (AES-38, storageService): on a
+// replica set in a transaction that claims the zone first, so the checks and the serial see no other writer. A dry run
+// writes nothing and runs as it is.
+const guarded = (zoneIds, dryRun, fn) => (dryRun ? fn() : storage.zoneWrite(zoneIds, fn));
+
+const createRecord = (zoneId, data, actor, options = {}) =>
+    guarded([options.zone?._id ?? zoneId], options.dryRun, () => createRecordNow(zoneId, data, actor, options));
+const updateRecord = (zoneId, recordId, data, actor, options = {}) =>
+    guarded([options.zone?._id ?? zoneId], options.dryRun, () => updateRecordNow(zoneId, recordId, data, actor, options));
+const deleteRecord = (zoneId, recordId, actor) => guarded([zoneId], false, () => deleteRecordNow(zoneId, recordId, actor));
+// a move changes the target zone too
+const bulkRecords = (zoneId, data, actor, options = {}) =>
+    guarded([zoneId, dnsData.isObject(data) && typeof data.zone === 'string' ? data.zone : null], data?.dryRun === true,
+        () => bulkRecordsNow(zoneId, data, actor, options));
 
 module.exports = {
     listRecords,

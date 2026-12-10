@@ -2,11 +2,13 @@ const mongoose = require('mongoose');
 
 const Record = require('../../model/mongoDB/recordModel');
 const Zone = require('../../model/mongoDB/zoneModel');
+const ZoneKey = require('../../model/mongoDB/zoneKeyModel');
 const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
 const dnsData = require('./dnsData');
 const reverse = require('./reverse');
+const storage = require('../storageService');
 
 const SORTABLE = new Set(['name', 'active', 'ttl', 'createdAt', 'updatedAt']);
 const MAX_SERIAL = 0xffffffff;
@@ -98,7 +100,7 @@ async function createReverseZone(data, actor) {
 }
 
 // data: { soa?, ttl?, active? } - the fields of soa that are left out keep their value.
-async function updateZone(id, data, actor, options = {}) {
+async function updateZoneNow(id, data, actor, options = {}) {
     if (dnsData.isObject(data) && 'name' in data) {
         throw new HttpError(400, 'A zone cannot be renamed; create a new zone instead');
     }
@@ -125,13 +127,13 @@ async function updateZone(id, data, actor, options = {}) {
 }
 
 // Deletes the zone together with all of its records.
-async function deleteZone(id, actor) {
+async function deleteZoneNow(id, actor) {
     const zone = await findZone(id);
     if (zone.secondary) {
         throw new HttpError(409, `${zone.name} is a copy of the zone of the name server ${zone.secondary.primary}: remove it from the secondary zones in the settings`);
     }
     const { deletedCount } = await Record.deleteMany({ zone: zone._id });
-    await require('../../model/mongoDB/zoneKeyModel').deleteOne({ zone: zone._id });
+    await ZoneKey.deleteOne({ zone: zone._id });
     await zone.deleteOne();
     logService.addInfoLogBasicInfoEntry(
         'DNS zone deleted: ', zone.name, ' with ', deletedCount, ' record(s) by ', actor?.username
@@ -139,6 +141,10 @@ async function deleteZone(id, actor) {
     // what was deleted, for the audit trail (AES-22): its name only
     return { name: zone.name };
 }
+
+// Under the zone guard (AES-38, storageService), like the writers of records
+const updateZone = (id, data, actor, options = {}) => (options.dryRun ? updateZoneNow(id, data, actor, options) : storage.zoneWrite([id], () => updateZoneNow(id, data, actor, options)));
+const deleteZone = (id, actor) => storage.zoneWrite([id], () => deleteZoneNow(id, actor));
 
 module.exports = {
     createReverseZone,
