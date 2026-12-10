@@ -1349,6 +1349,25 @@ const paths = {
             responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403),
         },
     },
+    '/zones/{zoneId}/records/import': {
+        post: {
+            tags: ['Export and import'],
+            summary: 'Import records into a zone from a CSV file (AES-40)',
+            description:
+                'Requires the right to change the zone. The body is the text of the file (comma or semicolon separated, RFC 4180 quotes). ' +
+                'The first row names the columns: `name`, `type` and `value` are needed, `ttl` and `active` may be there. The value is written as in a zone file ' +
+                '(`10 mail.example.com` for MX), but the names in it are full names (a final dot is allowed) and `@` is the zone; TXT text without quotes is taken as it is. ' +
+                'A ttl may be `3600` or `1h`; active is true or false. At most 5000 rows. A row that can not be read is listed in `problems` with its line, and the rest ' +
+                'is read. The records go through the checks of the import of the configuration, and the report is the same, with `zone`, `readRows` and `problems`.',
+            parameters: [
+                ZONE_ID,
+                queryParam('existing', { type: 'string', enum: ['skip', 'overwrite'], default: 'skip' }, 'What happens to a record that is there already (same name, type and value): kept, or its ttl and active overwritten'),
+                queryParam('dryRun', { type: 'string', enum: ['true', 'false'], default: 'false' }, 'The preview: every check, the same report, nothing is written'),
+            ],
+            requestBody: { required: true, content: { 'text/csv': { schema: { type: 'string' }, example: 'name,type,value,ttl\nwww,A,192.0.2.10,3600\n@,MX,10 mail.example.com\n_dmarc,TXT,v=DMARC1; p=none\n' } } },
+            responses: responses({ 200: ok('What was done, and the problems of the file', ref('ImportReport')) }, 400, 403, 404, 409),
+        },
+    },
     '/zones/{zoneId}/export': {
         get: {
             tags: ['Export and import'],

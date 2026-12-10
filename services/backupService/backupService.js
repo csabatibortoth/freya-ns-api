@@ -371,16 +371,20 @@ class Import {
 // query.existing = "overwrite" updated from the export. Nothing is ever deleted.
 // The import is not all-or-nothing: an item that is refused is reported, and the others are imported.
 // query.dryRun = "true": the same report, and nothing is written (AES-5).
-async function importData(document, query = {}, actor) {
-    const data = assertDocument(document);
+// { existing, dryRun } of the query of an import
+function importQuery(query) {
     const existing = query.existing ?? 'skip';
     if (!EXISTING.includes(existing)) throw new HttpError(400, `existing must be one of: ${EXISTING.join(', ')}`);
-
     const dryRun = query.dryRun ?? 'false';
     // anything else is refused: a mistyped value must not import for real
     if (!['true', 'false'].includes(dryRun)) throw new HttpError(400, 'dryRun must be true or false');
+    return { existing, dryRun: dryRun === 'true' };
+}
 
-    const run = new Import(existing, actor, dryRun === 'true');
+async function importData(document, query = {}, actor) {
+    const data = assertDocument(document);
+    const { existing, dryRun } = importQuery(query);
+    const run = new Import(existing, actor, dryRun);
     if (data.zones) await run.section('zones', data.zones, (item) => item.name, (item) => run.zone(item));
     if (data.records) await run.records(data.records);
     if (data.blocking) {
@@ -396,7 +400,19 @@ async function importData(document, query = {}, actor) {
     return run.report;
 }
 
+// The records of one zone (zone: its document), as the CSV import of records reads them (AES-40): the same checks,
+// "existing" and dry run as the import of an export, and the same report. items: [{ line, name, type, data, ttl?,
+// active? }]; an error names the line of the file.
+async function importRecords(zone, items, query = {}, actor) {
+    const { existing, dryRun } = importQuery(query);
+    const run = new Import(existing, actor, dryRun);
+    await run.section('records', items, (item) => `line ${item.line}: ${item.type} ${item.name}`, (item) => run.record(item, zone));
+    logService.addSecurityLogInfoEntry(run.dryRun ? 'Record import dry run (existing: ' : 'Record import (existing: ', existing, ') into ', zone.name, ' by ', actor?.username);
+    return run.report;
+}
+
 module.exports = {
+    importRecords,
     parseInclude,
     exportData,
     importData,

@@ -21,7 +21,9 @@ function createApp() {
     app.use(helmet());
     app.use(morgan(config.type === 'DEV' ? 'dev' : 'combined'));
     const parseJson = express.json({ limit: '100kb' });
-    app.use((req, res, next) => (READS_OWN_BODY.has(req.path.toLowerCase().replace(/\/$/, '')) ? next() : parseJson(req, res, next)));
+    // and the CSV import of the records of a zone (AES-40): its path holds the id of the zone
+    const readsOwnBody = (path) => READS_OWN_BODY.has(path) || /^\/api\/zones\/[^/]+\/records\/import$/.test(path);
+    app.use((req, res, next) => (readsOwnBody(req.path.toLowerCase().replace(/\/$/, '')) ? next() : parseJson(req, res, next)));
     app.use(express.urlencoded({ extended: false, limit: '100kb' }));
 
     const router = express.Router();

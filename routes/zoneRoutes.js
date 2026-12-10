@@ -106,6 +106,16 @@ router.post('/:zoneId/records/bulk', audited('record.bulk', { kind: 'zone', para
     res.json(result);
 });
 
+// CSV import of records into this zone (AES-40), with the preview (dryRun=true) of the zone file import. The body is
+// read here, after the right is checked (READS_OWN_BODY in app.js); 5 MB holds the 5000 rows that are allowed.
+const asRecordImport = audited('record.import', { kind: 'zone', param: 'zoneId' });
+const asRecordPreview = audited('record.importPreview', { kind: 'zone', param: 'zoneId' });
+const auditRecordImport = (req, res, next) => (req.query.dryRun === 'true' ? asRecordPreview : asRecordImport)(req, res, next);
+auditRecordImport.auditAction = asRecordImport.auditAction; // the mark the route inventory test looks for
+router.post('/:zoneId/records/import', auditRecordImport, requireCan('zone.edit'), express.text({ type: () => true, limit: '5mb' }), async (req, res) => {
+    res.json(await zoneFileService.importRecordsCsv(req.params.zoneId, req.body, req.query, req.user));
+});
+
 router.get('/:zoneId/records/:recordId', requireCan('zone.read'), async (req, res) => {
     res.json(await recordService.getRecord(req.params.zoneId, req.params.recordId));
 });
