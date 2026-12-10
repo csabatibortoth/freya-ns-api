@@ -1499,6 +1499,20 @@ const paths = {
     '/acme-dns/accounts/{id}': {
         delete: { tags: ['Certificate'], summary: 'acme-dns: remove a credential and its records', description: 'Requires the `admin` role.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: responses({ 204: { description: 'Removed' } }, 403, 404) },
     },
+    '/dyndns/status': {
+        get: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: can it be used', description: 'Requires the `admin` role. `{ enabled, ready, reason }`: ready needs `FREYA_DYNDNS_ENABLED=true` and MongoDB as a replica set (transactions). 404 while it is off, as every `/dyndns` address. The update itself is `GET /nic/update` at the root of the server (not under /api): dyndns2, HTTP Basic with a credential below, HTTPS only; answers `good <ip>`, `nochg <ip>`, `badauth`, `notfqdn`, `nohost`, `numhost`, `abuse` (one change a minute), `badrequest` or `911`.', responses: responses({ 200: ok('`{ enabled, ready, reason }`', { type: 'object' }) }, 403) },
+    },
+    '/dyndns/credentials': {
+        get: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: the credentials', description: 'Requires the `admin` role. Query `zone` (an id) for those of one zone. No keys.', parameters: [queryParam('zone', { type: 'string' }, 'The id of a zone')], responses: responses({ 200: ok('`{ items: [{ id, zone, zoneName, name, types, username, label, allowfrom, validUntil, createdBy, createdAt, lastChangeAt, lastUsedAt }] }`', { type: 'object' }) }, 403) },
+        post: {
+            tags: ['Dynamic DNS'], summary: 'Dynamic DNS: enroll a name (make a credential)',
+            description: 'Requires the `admin` role. Body `{ zone, name, types: ["A"] | ["AAAA"] | ["A","AAAA"], label?, allowfrom?, validUntil? }`. The name must be inside the primary zone, not a wildcard, not at or below a delegation and not a CNAME (409). At most 50 per zone. The `key` is answered only this once; the client signs in with `username:key` (HTTP Basic). 409 also when MongoDB can not run transactions.',
+            responses: responses({ 201: ok('the credential, and `key`', { type: 'object' }) }, 400, 403, 404, 409),
+        },
+    },
+    '/dyndns/credentials/{id}': {
+        delete: { tags: ['Dynamic DNS'], summary: 'Dynamic DNS: revoke a credential', description: 'Requires the `admin` role. The records it set stay. An update that runs meanwhile does not commit.', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: responses({ 204: { description: 'Revoked' } }, 403, 404) },
+    },
     '/certificate/caa': {
         get: {
             tags: ['Certificate'],
@@ -1576,6 +1590,7 @@ module.exports = {
         { name: 'Monitoring', description: 'The queries the name server answered, its clients, and its metrics' },
         { name: 'Export and import', description: 'Moving the configuration to another system' },
         { name: 'Certificate', description: "The certificate of HTTPS: from Let's Encrypt, or a custom one" },
+        { name: 'Dynamic DNS', description: 'dyndns2 updates (GET /nic/update) of the addresses of enrolled names, and their credentials' },
         { name: 'Audit', description: 'Who changed what, when and from where' },
     ],
     // Applies to every operation that does not say otherwise.

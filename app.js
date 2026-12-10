@@ -19,12 +19,16 @@ function createApp() {
     if (config.trustedProxies.length) app.set('trust proxy', config.trustedProxies);
 
     app.use(helmet());
-    app.use(morgan(config.type === 'DEV' ? 'dev' : 'combined'));
+    // The URL of a dynamic DNS update is not logged (AES-38): dynDnsService logs what was done, without credentials
+    app.use(morgan(config.type === 'DEV' ? 'dev' : 'combined', { skip: (req) => req.path.toLowerCase().startsWith('/nic/') }));
     const parseJson = express.json({ limit: '100kb' });
     // and the CSV import of the records of a zone (AES-40): its path holds the id of the zone
     const readsOwnBody = (path) => READS_OWN_BODY.has(path) || /^\/api\/zones\/[^/]+\/records\/import$/.test(path);
     app.use((req, res, next) => (readsOwnBody(req.path.toLowerCase().replace(/\/$/, '')) ? next() : parseJson(req, res, next)));
     app.use(express.urlencoded({ extended: false, limit: '100kb' }));
+
+    // dynamic DNS, dyndns2 (AES-38a): at the root, where its clients look for it; a credential of its own
+    app.use('/nic', require('./routes/dynDnsRoutes').nic);
 
     const router = express.Router();
     if (config.docsEnabled) router.use('/docs', require('./routes/docsRoutes'));
@@ -51,6 +55,7 @@ function createApp() {
     router.use('/backup', require('./routes/backupRoutes'));
     router.use('/certificate', require('./routes/certificateRoutes'));
     router.use('/audit', require('./routes/auditRoutes'));
+    router.use('/dyndns', require('./routes/dynDnsRoutes').admin);
     app.use('/api', router);
 
     app.use((req, res, next) => next(new HttpError(404, 'Not found')));

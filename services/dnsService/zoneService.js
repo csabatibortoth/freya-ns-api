@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const Record = require('../../model/mongoDB/recordModel');
 const Zone = require('../../model/mongoDB/zoneModel');
 const ZoneKey = require('../../model/mongoDB/zoneKeyModel');
+const DynDnsCredential = require('../../model/mongoDB/dynDnsCredentialModel');
 const HttpError = require('../httpError');
 const { escapeRegex, parseBoolean, parsePaging, parseSort, findPage } = require('../listQuery');
 const logService = require('../logService/logService');
@@ -134,6 +135,8 @@ async function deleteZoneNow(id, actor) {
     }
     const { deletedCount } = await Record.deleteMany({ zone: zone._id });
     await ZoneKey.deleteOne({ zone: zone._id });
+    // its dynamic DNS credentials go with it, in the same change (AES-38)
+    await DynDnsCredential.deleteMany({ zone: zone._id });
     await zone.deleteOne();
     logService.addInfoLogBasicInfoEntry(
         'DNS zone deleted: ', zone.name, ' with ', deletedCount, ' record(s) by ', actor?.username
