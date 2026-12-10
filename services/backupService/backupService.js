@@ -404,10 +404,13 @@ function importQuery(query) {
     return { existing, dryRun: dryRun === 'true' };
 }
 
-async function importData(document, query = {}, actor) {
+// recordsOnly: the source can not say whether a record is on or planned (a zone file, AES-122): an overwrite keeps
+// the record's state and schedule, as the CSV import does. A backup (the default) is the whole state.
+async function importData(document, query = {}, actor, { recordsOnly = false } = {}) {
     const data = assertDocument(document);
     const { existing, dryRun } = importQuery(query);
     const run = new Import(existing, actor, dryRun);
+    run.recordsOnly = recordsOnly;
     if (data.zones) await run.section('zones', data.zones, (item) => item.name, (item) => run.zone(item));
     if (data.records) await run.records(data.records);
     if (data.blocking) {

@@ -172,3 +172,42 @@ test('import: a mismatching SOA writes nothing, also with overwrite, and the zon
     }
     assert.equal(JSON.stringify([await Zone.find().lean(), await Record.find().lean()]), before);
 });
+
+test('import with overwrite: a zone file keeps what it can not say (on/off, a plan); a backup sets the whole state (AES-122)', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    const actor = { id: null, username: 'tester', role: 'admin' };
+    const Record = require('../model/mongoDB/recordModel');
+    const backup = require('../services/backupService/backupService');
+    const ZONE = [
+        '$ORIGIN keep.example.',
+        '@ 3600 IN SOA ns1.keep.example. hostmaster.keep.example. 1 3600 600 604800 3600',
+        '@ 3600 IN NS ns1.keep.example.',
+        'cut 3600 IN A 192.0.2.81',
+        'off 3600 IN A 192.0.2.82',
+        '',
+    ].join('\n');
+    assert.equal((await service.importZone(ZONE, {}, actor)).records.created, 3);
+    const zone = await mongoose.models.Zone.findOne({ name: 'keep.example' }).lean();
+    const until = new Date(Date.now() + 3600000);
+    await Record.updateOne({ zone: zone._id, name: 'cut.keep.example' }, { $set: { activeUntil: until } });
+    await Record.updateOne({ zone: zone._id, name: 'off.keep.example' }, { $set: { active: false } });
+    const state = async () => Object.fromEntries((await Record.find({ zone: zone._id, type: 'A' }).lean())
+        .map((r) => [r.name.split('.')[0], { active: r.active, until: r.activeUntil?.toISOString() ?? null, ttl: r.ttl }]));
+
+    const again = await service.importZone(ZONE.replace('cut 3600', 'cut 600'), { existing: 'overwrite' }, actor);
+    assert.equal(again.records.updated, 3, JSON.stringify(again));
+    assert.deepEqual(await state(), {
+        cut: { active: true, until: until.toISOString(), ttl: 600 },
+        off: { active: false, until: null, ttl: 3600 },
+    }, 'the TTL follows the file; the plan and the switched-off record are kept');
+
+    const restore = await backup.importData({ format: 'freya-ns-api-export', formatVersion: 1, data: { zones: [{
+        name: 'keep.example', soa: zone.soa,
+        records: [{ name: 'cut.keep.example', type: 'A', ttl: 600, data: { target: '192.0.2.81' } }, { name: 'off.keep.example', type: 'A', ttl: 3600, data: { target: '192.0.2.82' } }],
+    }] } }, { existing: 'overwrite' }, actor);
+    assert.equal(restore.records.updated, 2, JSON.stringify(restore));
+    assert.deepEqual(await state(), {
+        cut: { active: true, until: null, ttl: 600 },
+        off: { active: true, until: null, ttl: 3600 },
+    }, 'a backup is the whole state: what it does not say is the default');
+});
