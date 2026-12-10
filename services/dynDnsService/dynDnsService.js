@@ -123,6 +123,9 @@ async function create(data, user) {
             allowfrom: allowfrom.map((entry) => entry.trim()), validUntil, createdBy: user?.username ?? null,
         }).save();
         return { credential: made, zoneName: zone.name };
+    }, { transaction: 'required' }).catch((err) => {
+        if (err instanceof storage.NoTransactionError) throw new HttpError(409, `Dynamic DNS can not be used: ${err.message}`);
+        throw err;
     });
     logService.addInfoLogBasicInfoEntry('Dynamic DNS: a credential for ', credential.name, ' (', types.join(', '), ') was made by ', user?.username);
     return { ...present(credential, zoneName), key };
@@ -262,13 +265,17 @@ async function update({ authorization, ip, query = {} }) {
                 details: { values: { credential: String(credential._id), types: types.join(',') } },
             });
             return { answer: 'good', status: 200 };
-        });
+        }, { transaction: 'required' });
 
         const addresses = asked.list.map((item) => item.target).join(',');
         logService.addInfoLogBasicInfoEntry('Dynamic DNS: ', credential.name, ' ', outcome.answer, outcome.problem ? ` (${outcome.problem})` : '',
             ' by ', signIn.username.slice(0, 64), ', from ', ip);
         return reply(outcome.status, outcome.status === 200 ? `${outcome.answer} ${addresses}` : outcome.answer);
     } catch (err) {
+        if (err instanceof storage.NoTransactionError) {
+            logService.addErrorLogErrorEntry('Dynamic DNS: an update was not made: ', err.message);
+            return reply(503, '911');
+        }
         logService.addErrorLogErrorEntry('Dynamic DNS: an update failed: ', err.stack || err);
         return reply(500, '911');
     }

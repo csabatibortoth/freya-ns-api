@@ -249,6 +249,33 @@ withRs('without transactions: 911 and nothing written; enrolling is refused, wit
     assert.deepEqual(await at('notready.dyn.example'), []);
 });
 
+withRs('a cached "ready" while MongoDB is standalone now (AES-38 review): 911, nothing written; enrolling 409', async () => {
+    const credential = await enroll('stale');
+    const before = { serial: await serial(), audit: await AuditEvent.countDocuments({ action: 'record.dyndns' }), credential: await Credential.findById(credential.id).lean() };
+    const ready = storage.transactionsReady;
+    const db = mongoose.connection.db;
+    const admin = db.admin;
+    storage.forget();
+    storage.transactionsReady = async () => ({ ready: true, reason: null }); // the cache said yes
+    db.admin = () => ({ command: async () => ({ isWritablePrimary: true }) }); // MongoDB says: no replica set (no setName)
+    try {
+        assert.deepEqual(Object.values(await nic(credential, { hostname: 'stale.dyn.example', myip: '192.0.2.9' })).slice(0, 2), [503, '911']);
+        const res = await call('ada', 'POST', '/dyndns/credentials', { zone: zones['dyn.example'], name: 'stale2', types: ['A'] });
+        assert.equal(res.status, 409);
+        assert.match(JSON.stringify(res.body), /replica set/);
+    } finally {
+        db.admin = admin;
+        storage.transactionsReady = ready;
+        storage.forget();
+    }
+    assert.deepEqual(await at('stale.dyn.example'), []);
+    assert.equal(await serial(), before.serial);
+    assert.equal(await AuditEvent.countDocuments({ action: 'record.dyndns' }), before.audit, 'no update event (the refused enrollment is audited as failed)');
+    assert.deepEqual(await Credential.findById(credential.id).lean(), before.credential);
+    assert.equal(await Credential.countDocuments({ name: 'stale2.dyn.example' }), 0);
+    assert.equal((await nic(credential, { hostname: 'stale.dyn.example', myip: '192.0.2.9' })).text, 'good 192.0.2.9', 'and it works again');
+});
+
 withRs('off: every path answers 404', async () => {
     const credential = await enroll('off');
     assert.equal(config.dynDnsEnabled, true, 'FREYA_DYNDNS_ENABLED=true of this test');

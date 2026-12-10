@@ -61,6 +61,14 @@ function forget() {
     readiness = null;
 }
 
+/** A change that must be one transaction, refused because MongoDB can not run one now. Nothing was written. */
+class NoTransactionError extends Error {
+    constructor(reason) {
+        super(reason);
+        this.name = 'NoTransactionError';
+    }
+}
+
 async function claim(zoneIds, own) {
     const Zone = require('../model/mongoDB/zoneModel');
     for (const id of zoneIds) {
@@ -72,19 +80,28 @@ async function claim(zoneIds, own) {
  * Runs fn as one change of the records of the given zones (ids; null and undefined are left out): in a transaction
  * that first claims each zone, on a replica set; as it is, on a standalone MongoDB. fn can run more than once (a write
  * conflict runs it again), so it reads what it needs itself. Inside a running transaction the zones are claimed in it.
+ * options.transaction 'required' (dynamic DNS, AES-38 review): never without a transaction, whatever the caches say.
+ * MongoDB is asked again (not the cache); not a replica set: a NoTransactionError is thrown before fn runs.
  * Returns what fn returns.
  */
-async function zoneWrite(zoneIds, fn) {
+async function zoneWrite(zoneIds, fn, { transaction = 'when-possible' } = {}) {
+    const required = transaction === 'required';
     const ids = [...new Set(zoneIds.filter((id) => id !== null && id !== undefined).map(String))]
         .filter((id) => mongoose.isValidObjectId(id))
         .sort();
-    if (!ids.length) return fn();
+    if (!ids.length && !required) return fn();
     const running = session();
     if (running) {
         await claim(ids, running);
         return fn();
     }
-    if (!(await replicaSet())) return fn();
+    if (required) {
+        const answer = await hello();
+        if (!answer.setName) {
+            forget();
+            throw new NoTransactionError(NOT_A_REPLICA_SET);
+        }
+    } else if (!(await replicaSet())) return fn();
     // A model is made ready (its collection and indexes) once, in the background. Started inside the transaction, that
     // would inherit its session and wait on it: the models are made ready before, and none is loaded inside.
     await Promise.all(Object.values(mongoose.connection.models).map((model) => model.init()));
@@ -96,4 +113,4 @@ async function zoneWrite(zoneIds, fn) {
     return result;
 }
 
-module.exports = { replicaSet, transactionsReady, zoneWrite, forget, inTransaction: () => Boolean(session()), NOT_A_REPLICA_SET };
+module.exports = { replicaSet, transactionsReady, zoneWrite, forget, NoTransactionError, inTransaction: () => Boolean(session()), NOT_A_REPLICA_SET };
