@@ -1351,7 +1351,7 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
-### 2.19.0 (not released yet)
+### 2.19.0
 
 - **Records on a schedule** (AES-42): `activeFrom` and `activeUntil` of a record switch it on and off at those times.
   Every minute the server does what is due, zone by zone, as a change of the zone: under the zone guard, the serial
