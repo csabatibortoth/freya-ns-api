@@ -4,12 +4,15 @@
 // its answers, unless every address of the set is down (fail open: then all are answered). `denied` (the policy does not
 // allow the target: no socket was opened) and `unknown` are answered like `up`.
 //
-// A change of state that changes the answers (to or from `down`) is a change of the zone, as the schedule of AES-42 does
-// it: under the zone guard, the record's state is written only while the record still has the address and the check, the
-// check its revision and the policy its revision that the probe started with; then the serial of the zone is raised, so
-// secondaries and DNSSEC follow. The zone is written down as "to publish" before and taken off after the serial: a serial
-// that could not be raised is raised by the next run. One process runs the checks (a lease in the settings document);
-// switching the checks off, or a check, or taking a zone out of the policy, clears the states (the next run, or at once).
+// Every write of a state, a check or the policy is one MongoDB transaction under the zone guard (a replica set is
+// required, as for dynamic DNS): a change of state that changes the answers (to or from `down`) and the serial of the
+// zone are committed together or not at all, so secondaries and DNSSEC follow. A state is written only while the record
+// still has the address, the check its revision, the policy its revision and this process the lease generation that
+// the probe started with: the transaction writes the policy document (a commit-time fence), so a change of the policy
+// or a take-over of the lease that commits meanwhile makes it fail and run again, and then it finds the change.
+// Before every connection the runner renews its lease and finds the policy, the check, the record and the zone as the
+// run started; otherwise it stops. Secondary zones (copies of another server's zones) are never checked or filtered.
+// Switching the checks off, a check, or taking a zone out of the policy clears the states, in the same transaction.
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const os = require('os');
@@ -52,6 +55,13 @@ const isInt = (value, min, max) => Number.isInteger(value) && value >= min && va
 // the path of a GET in origin form: a slash, then visible characters of a URL; not "//" (that would read as an authority)
 // the records that have a health state (the partial index of the record model)
 const HEALTH_SET = { 'health.state': { $exists: true } };
+const REQUIRED = { transaction: 'required' };
+
+/** Health checks write the answers of zones: only in transactions (a replica set), as dynamic DNS */
+async function needTransactions() {
+    const ready = await storage.transactionsReady();
+    if (!ready.ready) throw new HttpError(409, `Health checks need MongoDB transactions: ${ready.reason}`);
+}
 const PATH = /^\/(?!\/)[A-Za-z0-9\-._~!$&'()*+,;=:@%/?]*$/;
 
 // ---------------- the policy ----------------
@@ -124,12 +134,22 @@ async function updateSettings(body = {}) {
         }
     }
     if (Object.keys(errors).length) throw invalid(errors);
-    const saved = await HealthSettings.findOneAndUpdate(
-        { _id: HealthSettings.ID },
-        { $set: set, $inc: { revision: 1 } },
-        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
-    );
-    await reconcile().catch((err) => logService.addErrorLogErrorEntry('Health checks: ', err.message));
+    await needTransactions();
+    // the zones of the policy before and after are claimed: a change of state in them waits, or runs again after this
+    const before = await readSettings();
+    const saved = await storage.zoneWrite([...before.zones, ...(set.zones ?? [])], async () => {
+        const now = await readSettings();
+        await storage.zoneWrite(now.zones, () => null); // a zone added meanwhile is claimed too
+        const doc = await HealthSettings.findOneAndUpdate(
+            { _id: HealthSettings.ID },
+            { $set: set, $inc: { revision: 1 } },
+            { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true }
+        );
+        const allowed = await allowedSets(doc.toObject());
+        for (const zone of new Set([...now.zones, ...doc.zones].map(String))) await clearStale(zone, allowed);
+        return doc;
+    }, REQUIRED);
+    if (!saved.enabled) counters.clear();
     return saved.toJSON();
 }
 
@@ -153,8 +173,9 @@ async function checkFields(body, existing, settings) {
     if (!existing) {
         if (typeof body.zone !== 'string' || !mongoose.isValidObjectId(body.zone)) errors.zone = 'the id of a zone';
         else {
-            zone = await Zone.findById(body.zone).select('name').lean();
+            zone = await Zone.findById(body.zone).select('name secondary').lean();
             if (!zone) errors.zone = 'the zone does not exist';
+            else if (zone.secondary) errors.zone = 'a secondary zone (a copy of the zone of another server) can not have health checks';
             else if (!settings.zones.some((id) => String(id) === String(zone._id))) errors.zone = 'health checks are not allowed in this zone (Settings, Health checks)';
             else out.zone = zone._id;
         }
@@ -198,36 +219,45 @@ async function checkFields(body, existing, settings) {
 }
 
 async function createCheck(body) {
-    const settings = await readSettings();
-    const fields = await checkFields(body, null, settings);
-    if ((await HealthCheck.countDocuments()) >= LIMITS.maxChecks) throw new HttpError(409, `At most ${LIMITS.maxChecks} health checks`);
+    await needTransactions();
+    const zone = isObject(body) && typeof body.zone === 'string' && mongoose.isValidObjectId(body.zone) ? [body.zone] : [];
     try {
-        return (await HealthCheck.create(fields)).toJSON();
+        return await storage.zoneWrite(zone, async () => {
+            const fields = await checkFields(body, null, await readSettings());
+            if ((await HealthCheck.countDocuments()) >= LIMITS.maxChecks) throw new HttpError(409, `At most ${LIMITS.maxChecks} health checks`);
+            const [created] = await HealthCheck.create([fields]);
+            return created.toJSON();
+        }, REQUIRED);
     } catch (err) {
         if (err.code === 11000) throw new HttpError(409, 'This name and type already have a health check');
         throw err;
     }
 }
 
-// The states of a set are about its old check: cleared (a zone change when an address was down)
-async function clearSet(zone, name, type) {
-    await clearRecords(zone, { name, type });
-}
-
+// A change or the deletion of a check, with the states of its set cleared in the same transaction (they were about the
+// old check; a zone change when an address was down)
 async function updateCheck(id, body) {
-    const check = await findCheck(id);
-    const fields = await checkFields(body, check, await readSettings());
-    const saved = await HealthCheck.findOneAndUpdate({ _id: check._id }, { $set: fields, $inc: { revision: 1 } }, { returnDocument: 'after' });
-    if (!saved) throw notFound();
-    await clearSet(saved.zone, saved.name, saved.type);
-    return saved.toJSON();
+    await needTransactions();
+    const found = await findCheck(id);
+    return storage.zoneWrite([found.zone], async () => {
+        const check = await findCheck(id);
+        const fields = await checkFields(body, check, await readSettings());
+        const saved = await HealthCheck.findOneAndUpdate({ _id: check._id }, { $set: fields, $inc: { revision: 1 } }, { returnDocument: 'after' });
+        if (!saved) throw notFound();
+        await clearRecords(saved.zone, { name: saved.name, type: saved.type });
+        return saved.toJSON();
+    }, REQUIRED);
 }
 
 async function deleteCheck(id) {
-    const check = await findCheck(id);
-    await HealthCheck.deleteOne({ _id: check._id });
-    await clearSet(check.zone, check.name, check.type);
-    return { kind: 'health-check', id: String(check._id), name: `${check.name} (${check.type})` };
+    await needTransactions();
+    const found = await findCheck(id);
+    return storage.zoneWrite([found.zone], async () => {
+        const check = await findCheck(id);
+        await HealthCheck.deleteOne({ _id: check._id });
+        await clearRecords(check.zone, { name: check.name, type: check.type });
+        return { kind: 'health-check', id: String(check._id), name: `${check.name} (${check.type})` };
+    }, REQUIRED);
 }
 
 // The checks with the addresses of their sets and their states (what the monitoring page shows)
@@ -258,48 +288,22 @@ async function listChecks() {
     return { items, limits: { maxChecks: LIMITS.maxChecks, maxTargets: LIMITS.maxTargets } };
 }
 
-// ---------------- publishing a change of the answers ----------------
+// ---------------- the states, in transactions ----------------
 
-// 1. the zone is written down as "to publish"; 2. the change; 3. the serial; 4. taken off the list. A failure after 1
-// leaves the zone on the list: the next run raises its serial (an extra serial is harmless).
-async function publish(zone, change) {
-    await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $addToSet: { pendingZones: zone } });
-    const changed = await storage.zoneWrite([zone], async () => {
-        const answers = await change();
-        if (answers) await zoneService.bumpSerial(zone);
-        return answers;
-    });
-    await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $pull: { pendingZones: zone } });
-    return changed;
-}
+const isSecondary = async (zone) => Boolean((await Zone.findById(zone).select('secondary').lean())?.secondary);
 
-async function publishPending() {
-    const settings = await HealthSettings.findById(HealthSettings.ID).select('pendingZones').lean();
-    for (const zone of settings?.pendingZones ?? []) {
-        try {
-            await storage.zoneWrite([zone], () => zoneService.bumpSerial(zone));
-            await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $pull: { pendingZones: zone } });
-        } catch (err) {
-            logService.addErrorLogErrorEntry('Health checks: the serial of a zone could not be raised, a later run tries again: ', err.message);
-        }
-    }
-}
-
-// The states of the records of `zone` that match `match` are cleared; a zone change when one of them was down
+// Inside a transaction that claimed `zone`: the states of its records that match `match` are cleared, as they were read
+// in it; the serial is raised when that changes the answers (an address was down), not in a secondary zone
 async function clearRecords(zone, match = {}) {
-    const filter = { zone, ...HEALTH_SET, ...match };
-    const had = await Record.find(filter).select('health data').lean();
+    const had = await Record.find({ zone, ...HEALTH_SET, ...match }).select('health data').lean();
     if (!had.length) return 0;
+    await Record.updateMany({ _id: { $in: had.map((record) => record._id) } }, { $set: { health: null } });
     const answers = had.some((record) => record.health.state === 'down' && record.health.address === record.data?.target);
-    if (!answers) {
-        await Record.updateMany(filter, { $set: { health: null } });
-        return had.length;
-    }
-    await publish(zone, async () => (await Record.updateMany(filter, { $set: { health: null } })).modifiedCount > 0);
+    if (answers && !(await isSecondary(zone))) await zoneService.bumpSerial(zone);
     return had.length;
 }
 
-// The checked sets that may run now: "zone|name|type"
+// The checked sets that may run now: "zone|name|type" (switched on, in a zone of the policy)
 async function allowedSets(settings) {
     if (!settings?.enabled) return new Set();
     const zones = settings.zones.map(String);
@@ -307,38 +311,86 @@ async function allowedSets(settings) {
     return new Set(checks.filter((check) => zones.includes(String(check.zone))).map((check) => `${check.zone}|${check.name}|${check.type}`));
 }
 
-/** Clears the states of the records whose set is no longer checked (switched off, deleted, zone out of the policy) */
+// Inside a transaction that claimed `zone`: clears the states of its records whose set is not allowed (all of them in a secondary zone)
+async function clearStale(zone, allowed) {
+    const secondary = await isSecondary(zone);
+    const ids = (await Record.find({ zone, ...HEALTH_SET }).select('zone name type').lean())
+        .filter((record) => secondary || !allowed.has(`${record.zone}|${record.name}|${record.type}`))
+        .map((record) => record._id);
+    return ids.length ? clearRecords(zone, { _id: { $in: ids } }) : 0;
+}
+
+/** Clears the states of the records whose set is no longer checked (switched off, deleted, zone out of the policy, zone now a secondary) */
 async function reconcile() {
     const settings = await readSettings();
     const allowed = await allowedSets(settings);
+    const secondaries = new Set((await Zone.find({ secondary: { $ne: null } }).select('_id').lean()).map((zone) => String(zone._id)));
     const stale = (await Record.find(HEALTH_SET).select('zone name type').lean())
-        .filter((record) => !allowed.has(`${record.zone}|${record.name}|${record.type}`));
-    const byZone = new Map();
-    for (const record of stale) {
-        const key = String(record.zone);
-        if (!byZone.has(key)) byZone.set(key, { zone: record.zone, ids: [] });
-        byZone.get(key).ids.push(record._id);
+        .filter((record) => secondaries.has(String(record.zone)) || !allowed.has(`${record.zone}|${record.name}|${record.type}`));
+    let cleared = 0;
+    for (const zone of new Set(stale.map((record) => String(record.zone)))) {
+        // decided again inside the transaction: what was read above may have changed meanwhile
+        cleared += await storage.zoneWrite([zone], async () => clearStale(zone, await allowedSets(await readSettings())), REQUIRED);
     }
-    for (const { zone, ids } of byZone.values()) await clearRecords(zone, { _id: { $in: ids } });
-    if (!settings.enabled) for (const key of [...counters.keys()]) counters.delete(key);
-    return stale.length;
+    if (!settings.enabled) counters.clear();
+    return cleared;
 }
 
 // ---------------- running the checks ----------------
 
-const counters = new Map(); // record id -> { address, revision, fails, oks }
+const counters = new Map(); // record id -> { key (check, its revision, the policy revision, the address), fails, oks }
 const nextAt = new Map(); // record id -> when it is due (ms)
 const inflight = new Set(); // record ids being probed now
 const recent = new Map(); // record id -> { at, address, reason } of the last probe (for the monitoring page)
 let allowCache = { revision: null, list: null };
 let testHooks = null;
+// the changes of state of this process are written one after the other (they share the fence on the policy document)
+let writing = Promise.resolve();
+const oneAtATime = (fn) => {
+    const run = writing.then(fn, fn);
+    writing = run.catch(() => {});
+    return run;
+};
 
+// The lease: taken when free or expired (a new generation then), kept by its owner
 async function takeLease(now) {
     return HealthSettings.findOneAndUpdate(
         { _id: HealthSettings.ID, enabled: true, $or: [{ 'lease.owner': ME }, { 'lease.until': null }, { 'lease.until': { $lte: new Date(now) } }] },
-        { $set: { 'lease.owner': ME, 'lease.until': new Date(now + LIMITS.leaseMs) } },
+        [{
+            $set: {
+                'lease.generation': {
+                    $cond: [
+                        { $and: [{ $eq: ['$lease.owner', ME] }, { $gt: ['$lease.until', new Date(now)] }] },
+                        { $ifNull: ['$lease.generation', 0] },
+                        { $add: [{ $ifNull: ['$lease.generation', 0] }, 1] },
+                    ],
+                },
+                'lease.owner': ME,
+                'lease.until': new Date(now + LIMITS.leaseMs),
+            },
+        }],
+        { returnDocument: 'after', updatePipeline: true }
+    ).lean();
+}
+
+// Before every connection: the lease renewed, still of this run's generation, under the policy of this run. null: stop.
+async function renewLease(run) {
+    const now = run.clock();
+    return HealthSettings.findOneAndUpdate(
+        { _id: HealthSettings.ID, enabled: true, revision: run.revision, 'lease.owner': ME, 'lease.generation': run.generation, 'lease.until': { $gt: new Date(now) } },
+        { $set: { 'lease.until': new Date(now + LIMITS.leaseMs) } },
         { returnDocument: 'after' }
     ).lean();
+}
+
+// Before every connection: the check, the record (its address) and the zone (not a secondary) as the run found them
+async function unchanged({ check, record }) {
+    const [sameCheck, sameRecord, primary] = await Promise.all([
+        HealthCheck.exists({ _id: check._id, revision: check.revision, enabled: true }),
+        Record.exists({ _id: record._id, zone: check.zone, name: check.name, type: check.type, active: true, 'data.target': record.data?.target }),
+        Zone.exists({ _id: check.zone, secondary: null }),
+    ]);
+    return Boolean(sameCheck && sameRecord && primary);
 }
 
 // The targets of this run: every active record of every allowed set, fair across zones (one of each zone in turn), capped
@@ -360,11 +412,17 @@ function targetsOf(checks, records) {
     return out;
 }
 
-// One probe and what follows from it
-async function runOne({ check, record }, settings, allow, now) {
+// One probe and what follows from it. false: not probed (the run stops, or the target changed)
+async function runOne({ check, record }, run) {
     const id = String(record._id);
     const address = record.data?.target;
-    const decision = policy.decide(settings, allow, check.kind, address, check.port, testHooks);
+    const settings = await renewLease(run);
+    if (!settings) {
+        run.stopped = 'the lease or the policy changed';
+        return false;
+    }
+    if (!(await unchanged({ check, record }))) return false;
+    const decision = policy.decide(settings, run.allow, check.kind, address, check.port, testHooks);
     let result;
     if (!decision.ok) result = { ok: false, reason: decision.reason, denied: true };
     else {
@@ -375,9 +433,11 @@ async function runOne({ check, record }, settings, allow, now) {
         });
     }
     recent.set(id, { at: new Date(), address, reason: result.reason });
+    // the counts start again for another check, revision of the check or of the policy, or address
+    const key = `${check._id}|${check.revision}|${run.revision}|${address}`;
     let count = counters.get(id);
-    if (!count || count.address !== address || count.revision !== check.revision) {
-        count = { address, revision: check.revision, fails: 0, oks: 0 };
+    if (!count || count.key !== key) {
+        count = { key, fails: 0, oks: 0 };
         counters.set(id, count);
     }
     const current = record.health && record.health.address === address ? record.health.state : 'unknown';
@@ -395,66 +455,85 @@ async function runOne({ check, record }, settings, allow, now) {
         count.oks = 0;
         if (current !== 'down' && count.fails >= LIMITS.downAfter) next = 'down';
     }
-    if (next === current) return null;
-    return transition(record, check, settings.revision, address, current, next, result.reason, now);
+    if (next !== current) {
+        const change = await oneAtATime(() => transition(record, check, run, address, current, next, result.reason));
+        if (change) run.changes.push(change);
+    }
+    return true;
 }
 
-// A change of state, fenced: written only while the record, the check and the policy are as the probe found them
-async function transition(record, check, policyRevision, address, from, to, reason, now) {
-    const at = new Date(now);
-    const fence = async () => {
-        const settings = await HealthSettings.findById(HealthSettings.ID).select('enabled revision zones').lean();
-        if (!settings?.enabled || settings.revision !== policyRevision || !settings.zones.some((zone) => String(zone) === String(check.zone))) return false;
+// A change of state: one transaction under the zone guard, fenced at commit time (see the top of this file)
+async function transition(record, check, run, address, from, to, reason) {
+    const at = new Date(run.clock());
+    const written = await storage.zoneWrite([check.zone], async () => {
+        // a write of the policy document as the run found it: a policy change or a lease take-over that commits
+        // meanwhile conflicts with it, and this runs again and stops here
+        const fence = await HealthSettings.updateOne(
+            { _id: HealthSettings.ID, enabled: true, revision: run.revision, zones: check.zone, 'lease.owner': ME, 'lease.generation': run.generation, 'lease.until': { $gt: at } },
+            { $inc: { 'lease.fence': 1 } }
+        );
+        if (fence.modifiedCount !== 1) return false;
+        if (await isSecondary(check.zone)) return false;
         if (!(await HealthCheck.exists({ _id: check._id, revision: check.revision, enabled: true }))) return false;
         const was = record.health ? { 'health.state': record.health.state, 'health.address': record.health.address } : { health: null };
         const done = await Record.updateOne(
             { _id: record._id, zone: check.zone, name: check.name, type: check.type, active: true, 'data.target': address, ...was },
             { $set: { health: { state: to, address, reason, since: at, checkedAt: at } } }
         );
-        return done.modifiedCount === 1;
-    };
-    const answers = from === 'down' || to === 'down';
-    const written = answers ? await publish(check.zone, fence) : await storage.zoneWrite([check.zone], fence);
+        if (done.modifiedCount !== 1) return false;
+        if (from === 'down' || to === 'down') await zoneService.bumpSerial(check.zone);
+        await HealthCheck.updateOne({ _id: check._id }, { $push: { history: { $each: [{ at, address, from, to, reason }], $slice: -LIMITS.history } } });
+        if (testHooks?.inTransition) await testHooks.inTransition({ record, check, from, to });
+        return true;
+    }, REQUIRED);
     if (!written) return null;
-    await HealthCheck.updateOne({ _id: check._id }, { $push: { history: { $each: [{ at, address, from, to, reason }], $slice: -LIMITS.history } } });
     const text = `${check.name} ${check.type} ${address}: ${from} -> ${to} (${reason})`;
     if (to === 'down') logService.addErrorLogErrorEntry('Health check: ', text);
     else logService.addInfoLogBasicInfoEntry('Health check: ', text);
     return { record: String(record._id), from, to };
 }
 
-/** One run: publish what is pending, clear what is no longer checked, then probe what is due (lease holder only) */
+/** One run: clear what is no longer checked, then probe what is due (lease holder only; only with transactions) */
 async function tick(now = Date.now()) {
-    await publishPending();
+    if (!(await storage.transactionsReady()).ready) return { probed: 0, changes: [], stopped: 'no transactions' };
     await reconcile();
     const lease = await takeLease(now);
-    if (!lease) return { probed: 0, changes: [] };
+    if (!lease) return { probed: 0, changes: [], stopped: null };
     if (allowCache.revision !== lease.revision) allowCache = { revision: lease.revision, list: policy.allowList(lease.cidrs) };
-    const checks = await HealthCheck.find({ enabled: true, zone: { $in: lease.zones } }).lean();
-    if (!checks.length) return { probed: 0, changes: [] };
+    const started = Date.now();
+    const run = {
+        revision: lease.revision, generation: lease.lease.generation, allow: allowCache.list,
+        clock: () => now + (Date.now() - started), stopped: null, changes: [],
+    };
+    const zones = (await Zone.find({ _id: { $in: lease.zones }, secondary: null }).select('_id').lean()).map((zone) => zone._id);
+    const checks = await HealthCheck.find({ enabled: true, zone: { $in: zones } }).lean();
+    if (!checks.length) return { probed: 0, changes: [], stopped: null };
     const records = await Record.find({ $or: checks.map(({ zone, name, type }) => ({ zone, name, type })), active: true }).select('zone name type data active health').lean();
     const due = targetsOf(checks, records).filter(({ record }) => !inflight.has(String(record._id)) && (nextAt.get(String(record._id)) ?? 0) <= now);
-    const changes = [];
     let index = 0;
+    let probed = 0;
     const worker = async () => {
-        while (index < due.length) {
+        while (index < due.length && !run.stopped) {
             const target = due[index++];
             const id = String(target.record._id);
             inflight.add(id);
-            // the next probe after the interval, with up to 10 % jitter so the checks do not start together
-            nextAt.set(id, now + target.check.intervalSeconds * 1000 * (1 + Math.random() * 0.1));
             try {
-                const change = await runOne(target, lease, allowCache.list, now);
-                if (change) changes.push(change);
+                if (await runOne(target, run)) {
+                    probed++;
+                    // the next probe after the interval, with up to 10 % jitter so the checks do not start together
+                    nextAt.set(id, now + target.check.intervalSeconds * 1000 * (1 + Math.random() * 0.1));
+                }
             } catch (err) {
+                nextAt.set(id, now + target.check.intervalSeconds * 1000);
                 logService.addErrorLogErrorEntry('Health check: ', `${target.check.name} ${target.check.type}: `, err.message);
             } finally {
                 inflight.delete(id);
             }
         }
     };
-    await Promise.all(Array.from({ length: Math.min(LIMITS.concurrency, due.length) }, worker));
-    return { probed: due.length, changes };
+    await Promise.all(Array.from({ length: Math.min(testHooks?.concurrency ?? LIMITS.concurrency, due.length) }, worker));
+    if (run.stopped) logService.addInfoLogBasicInfoEntry('Health checks: ', `the run stopped: ${run.stopped}`);
+    return { probed, changes: run.changes, stopped: run.stopped };
 }
 
 function startSchedule() {
@@ -480,6 +559,7 @@ function setTestHooks(hooks) {
     counters.clear();
     nextAt.clear();
     recent.clear();
+    writing = Promise.resolve();
 }
 
 module.exports = {

@@ -47,6 +47,7 @@ test.before(async () => {
     adminToken = await login('ada');
     editorToken = await login('eddie');
     await require('../services/auditService/auditService').settled();
+    tx = (await require('../services/storageService').transactionsReady()).ready;
     zoneId = (await call('POST', '/zones', { name: 'lan.test', soa: { host: 'ns1.lan.test' } })).body.id;
     otherZoneId = (await call('POST', '/zones', { name: 'other.test', soa: { host: 'ns1.other.test' } })).body.id;
 });
@@ -58,7 +59,9 @@ test.after(async () => {
     await mongoose.disconnect();
 });
 
-const withDb = (title, fn) => test(title, async (t) => (up ? fn(t) : t.skip('no MongoDB')));
+// health checks write only in transactions: on a standalone MongoDB the tests below are skipped, but one (the 409)
+let tx = false;
+const withDb = (title, fn) => test(title, async (t) => (!up ? t.skip('no MongoDB') : !tx ? t.skip('not a replica set') : fn(t)));
 
 async function call(method, path, body, token = adminToken) {
     const res = await fetch(`${base}${path}`, {
@@ -295,4 +298,198 @@ withDb('the real probe: http on loopback (allowed for the test only), no connect
         web.close();
         sink.close();
     }
+});
+
+test('without transactions (a standalone MongoDB) the policy and the checks can not be changed', async (t) => {
+    if (!up) return t.skip('no MongoDB');
+    if (tx) return t.skip('a replica set');
+    const res = await call('PATCH', '/health-checks/settings', { enabled: true });
+    assert.equal(res.status, 409);
+    assert.match(res.body.message ?? res.body.error ?? JSON.stringify(res.body), /transactions/);
+    assert.deepEqual(await health.tick(), { probed: 0, changes: [], stopped: 'no transactions' });
+});
+
+const dropChecks = async () => { for (const check of await HealthCheck.find().lean()) await call('DELETE', `/health-checks/${check._id}`); };
+
+// AES-43 review (Gordon): queued work, lease take-over, a failed serial, interleaved cleanup, secondary zones
+const { probe: realProbe } = require('../services/healthCheckService/probe');
+const outside = (fn) => mongoose.transactionAsyncLocalStorage.exit(fn); // a writer of its own, not inside the running transaction
+
+withDb('revocation: after a committed switch-off or port removal, queued probes open no connection; a lease take-over stops the old runner and it publishes nothing', async () => {
+    let connections = 0;
+    const sink = net.createServer((socket) => { connections++; socket.destroy(); });
+    await new Promise((resolve) => sink.listen(0, '127.0.0.1', resolve));
+    const port = sink.address().port;
+    const allow = () => policy({ ports: { tcp: [port], http: [], https: [443] } });
+    let now = Date.now() + 10_000_000;
+    try {
+        for (const [what, revoke] of [
+            ['off', () => call('PATCH', '/health-checks/settings', { enabled: false })],
+            ['port', () => policy({ ports: { tcp: [], http: [], https: [443] } })],
+        ]) {
+            await allow();
+            for (let i = 1; i <= 4; i++) {
+                await addA(`q${i}-${what}.lan.test`, '127.0.0.1');
+                assert.equal((await call('POST', '/health-checks', { zone: zoneId, name: `q${i}-${what}.lan.test`, type: 'A', kind: 'tcp', port, intervalSeconds: 30 })).status, 201);
+            }
+            connections = 0;
+            let probes = 0;
+            health.setTestHooks({
+                allowLoopback: true, concurrency: 1,
+                probe: async (target) => {
+                    probes++;
+                    const result = await realProbe(target);
+                    if (probes === 1) assert.equal((await revoke()).status, 200);
+                    return result;
+                },
+            });
+            const result = await health.tick(now += 34_000);
+            assert.equal(probes, 1, `${what}: no probe after the revoke`);
+            assert.equal(connections, 1, `${what}: one connection, the one before the revoke`);
+            assert.ok(result.stopped, `${what}: the run stopped`);
+        }
+        // the lease: taken by another process during a probe; the old runner's result is not written, and it stops
+        await allow();
+        health.setTestHooks({ allowLoopback: true, concurrency: 1, probe: realProbe });
+        await health.tick(now += 34_000); // one good probe each: no state yet
+        assert.equal(await Record.countDocuments({ name: /^q\d-off\.lan\.test$/, 'health.state': { $exists: true } }), 0);
+        const HealthSettings = require('../model/mongoDB/healthSettingsModel');
+        let probes = 0;
+        health.setTestHooks({
+            allowLoopback: true, concurrency: 1,
+            probe: async (target) => {
+                probes++;
+                const result = await realProbe(target);
+                if (probes === 1) await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $set: { 'lease.owner': 'other-host:2:beef', 'lease.until': new Date(now + 7_200_000) }, $inc: { 'lease.generation': 1 } });
+                return result;
+            },
+        });
+        // the counters are kept by setTestHooks? no: they start again, so prime them with one more good run first
+        const prime = await health.tick(now += 34_000);
+        assert.ok(prime.stopped, 'the take-over stops the run');
+        assert.equal(probes, 1);
+        assert.equal(await Record.countDocuments({ name: /^q\d-(off|port)\.lan\.test$/, 'health.state': { $exists: true } }), 0, 'nothing published by the old holder');
+        await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $set: { 'lease.owner': null, 'lease.until': null } });
+    } finally {
+        health.setTestHooks(null);
+        sink.close();
+        for (const check of (await HealthCheck.find({ name: /^q\d-/ }).lean())) await call('DELETE', `/health-checks/${check._id}`);
+    }
+});
+
+withDb('a lease take-over between the probe and the write: the write is fenced (counters primed, the change would be written otherwise)', async () => {
+    await policy();
+    const a = await addA('take.lan.test', '192.0.2.70');
+    await addA('take.lan.test', '192.0.2.71');
+    await call('POST', '/health-checks', { zone: zoneId, name: 'take.lan.test', type: 'A', kind: 'tcp', port: 22, intervalSeconds: 30 });
+    const HealthSettings = require('../model/mongoDB/healthSettingsModel');
+    let takeOver = false;
+    let now = Date.now() + 20_000_000;
+    health.setTestHooks({
+        concurrency: 1,
+        probe: async (target) => {
+            if (takeOver && target.address === '192.0.2.70') {
+                takeOver = false;
+                await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $set: { 'lease.owner': 'other-host:3:cafe', 'lease.until': new Date(now + 7_200_000) }, $inc: { 'lease.generation': 1 } });
+            }
+            return { ok: target.address !== '192.0.2.70', reason: 'refused' };
+        },
+    });
+    await health.tick(now += 34_000);
+    await health.tick(now += 34_000);
+    takeOver = true;
+    await health.tick(now += 34_000); // the third failure: down, but the lease is gone
+    assert.notEqual((await stateOf(a.id))?.state, 'down', 'the old holder did not publish');
+    await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $set: { 'lease.owner': null, 'lease.until': null } });
+    // the lease back: the next run of this process (a new generation) writes it
+    await health.tick(now += 34_000);
+    assert.equal((await stateOf(a.id)).state, 'down');
+    health.setTestHooks(null);
+});
+
+withDb('a serial that can not be raised: the state is not written either (one transaction); two changes in one zone, one failing; after a restart all converge', async () => {
+    await policy();
+    await dropChecks(); // only the two sets of this test change state
+    const zs = require('../services/dnsService/zoneService');
+    const original = zs.bumpSerial;
+    const x = await addA('sx.lan.test', '192.0.2.80');
+    await addA('sx.lan.test', '192.0.2.81');
+    const y = await addA('sy.lan.test', '192.0.2.82');
+    await addA('sy.lan.test', '192.0.2.83');
+    for (const name of ['sx.lan.test', 'sy.lan.test']) await call('POST', '/health-checks', { zone: zoneId, name, type: 'A', kind: 'tcp', port: 22, intervalSeconds: 30 });
+    const stub = stubProbe({ '192.0.2.81': true, '192.0.2.83': true });
+    health.setTestHooks({ probe: stub.fn });
+    let now = Date.now() + 30_000_000;
+    try {
+        await health.tick(now += 34_000);
+        await health.tick(now += 34_000);
+        let failures = 0;
+        zs.bumpSerial = async (...args) => { if (failures++ === 0) throw new Error('the serial can not be raised (test)'); return original(...args); };
+        const s0 = await serial();
+        await health.tick(now += 34_000); // both go down in this run: the first write fails with its serial, the second commits
+        const states = [(await stateOf(x.id))?.state, (await stateOf(y.id))?.state];
+        assert.equal(states.filter((state) => state === 'down').length, 1, `exactly one written: ${states}`);
+        const s1 = await serial();
+        assert.ok(s1 > s0, 'the written one raised the serial');
+        // a restart: the counts are lost; the next runs find the other address down again and write it with a serial
+        health.setTestHooks({ probe: stub.fn });
+        for (let i = 0; i < 3; i++) await health.tick(now += 34_000);
+        assert.equal((await stateOf(x.id)).state, 'down');
+        assert.equal((await stateOf(y.id)).state, 'down');
+        assert.ok(await serial() > s1, 'the second change came with its own serial');
+    } finally {
+        zs.bumpSerial = original;
+        health.setTestHooks(null);
+    }
+});
+
+withDb('interleaved: a down transition and a concurrent cleanup (check deleted) or switch-off: no state is left over, and the serial follows', async () => {
+    let now = Date.now() + 40_000_000;
+    for (const [what, revoke] of [
+        ['del', (checkId) => health.deleteCheck(checkId)],
+        ['off', () => health.updateSettings({ enabled: false })],
+    ]) {
+        await policy();
+        const a = await addA(`il-${what}.lan.test`, '192.0.2.90');
+        await addA(`il-${what}.lan.test`, '192.0.2.91');
+        const check = (await call('POST', '/health-checks', { zone: zoneId, name: `il-${what}.lan.test`, type: 'A', kind: 'tcp', port: 22, intervalSeconds: 30 })).body;
+        let concurrent = null;
+        health.setTestHooks({
+            probe: async (target) => ({ ok: target.address !== '192.0.2.90', reason: 'refused' }),
+            // inside the transaction of the down transition, after its write and before its commit
+            inTransition: async ({ to }) => { if (to === 'down' && !concurrent) concurrent = outside(() => revoke(check.id)); },
+        });
+        for (let i = 0; i < 3; i++) await health.tick(now += 34_000);
+        assert.ok(concurrent, `${what}: the concurrent change ran`);
+        const s0 = await serial();
+        await concurrent;
+        assert.equal(await stateOf(a.id), null, `${what}: the cleanup saw the committed down state and cleared it`);
+        const history = (await HealthCheck.findById(check.id).lean())?.history ?? [];
+        if (history.some((item) => item.to === 'down')) assert.ok(await serial() >= s0);
+        health.setTestHooks(null);
+    }
+});
+
+withDb('secondary zones: no check can be made; an existing check of a zone made a secondary is not probed, its states are cleared without a serial', async () => {
+    const sec = (await call('POST', '/zones', { name: 'sec.test', soa: { host: 'ns1.sec.test' } })).body.id;
+    await policy({ zones: [zoneId, sec] });
+    const r1 = (await call('POST', `/zones/${sec}/records`, { name: 'www.sec.test', type: 'A', data: { target: '192.0.2.100' } })).body;
+    await call('POST', `/zones/${sec}/records`, { name: 'www.sec.test', type: 'A', data: { target: '192.0.2.101' } });
+    assert.equal((await call('POST', '/health-checks', { zone: sec, name: 'www.sec.test', type: 'A', kind: 'tcp', port: 22, intervalSeconds: 30 })).status, 201);
+    const stub = stubProbe({ '192.0.2.101': true });
+    health.setTestHooks({ probe: stub.fn });
+    let now = Date.now() + 50_000_000;
+    for (let i = 0; i < 3; i++) await health.tick(now += 34_000);
+    assert.equal((await stateOf(r1.id)).state, 'down');
+    await Zone.updateOne({ _id: sec }, { $set: { secondary: { primary: '192.0.2.53' } } });
+    const s0 = (await Zone.findById(sec).lean()).soa.serial;
+    const calls = stub.calls.length;
+    await health.tick(now += 34_000);
+    assert.equal(stub.calls.filter((target) => target.host === 'www.sec.test').length, stub.calls.slice(0, calls).filter((target) => target.host === 'www.sec.test').length, 'no probe in a secondary zone');
+    assert.equal(await stateOf(r1.id), null, 'its states are cleared');
+    assert.equal((await Zone.findById(sec).lean()).soa.serial, s0, 'a secondary zone is not changed by this server');
+    const res = await call('POST', '/health-checks', { zone: sec, name: 'other.sec.test', type: 'A', kind: 'tcp', port: 22 });
+    assert.equal(res.status, 400);
+    assert.match(res.body.details.zone, /secondary/);
+    health.setTestHooks(null);
 });

@@ -23,10 +23,14 @@ const healthSettingsSchema = new mongoose.Schema(
         privateCa: { type: String, default: null },
         // raised by every change: a probe that started under an older policy does not publish its result
         revision: { type: Number, default: 0 },
-        // zones whose serial must still be raised after a change of the answers (a failure between the change and the serial)
-        pendingZones: { type: [mongoose.Schema.Types.ObjectId], default: [] },
-        // which process runs the checks, until when (one runner, also when several processes share the database)
-        lease: { owner: { type: String, default: null }, until: { type: Date, default: null } },
+        // which process runs the checks, until when (one runner, also when several processes share the database);
+        // generation: raised when another process takes it; fence: written by every change of state (a commit-time fence)
+        lease: {
+            owner: { type: String, default: null },
+            until: { type: Date, default: null },
+            generation: { type: Number, default: 0 },
+            fence: { type: Number, default: 0 },
+        },
     },
     { timestamps: true }
 );
@@ -36,7 +40,6 @@ function toPublic(doc, ret) {
     delete ret._id;
     delete ret.__v;
     delete ret.lease;
-    delete ret.pendingZones;
     delete ret.createdAt;
     return ret;
 }

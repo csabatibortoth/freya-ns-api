@@ -1093,6 +1093,15 @@ is `down` after 3 failed checks in a row and `up` after 2 good ones. **A `down` 
 unless every address of the name is down: then all of them are answered** (fail open). A change that changes the
 answers is a change of the zone (its serial is raised), so secondaries and DNSSEC follow.
 
+**Needs a MongoDB replica set** (a single-node one is enough), as dynamic DNS: every change of a state, a check or the
+policy is one transaction under the zone guard, and a change of the answers is committed together with the serial or
+not at all. On a standalone MongoDB the policy and the checks can not be changed (409) and nothing is checked. A state
+is written only while the record still has the address, the check its revision, the policy its revision and the runner
+its lease (a write of the policy document in the same transaction fences it); before every connection the runner renews
+its lease and finds the policy, the check and the record unchanged, otherwise the run stops, so a switch-off or a
+narrower policy is followed by no new connection. Secondary zones (copies of another server's zones) can not have checks
+and are never filtered.
+
 Off by default, and **admins only**. Checks connect only where the policy (`/health-checks/settings`) allows: listed
 networks (CIDR), listed ports per kind (`https` 443 only at first), listed zones. Loopback, link-local (also the cloud
 metadata addresses), multicast, broadcast and the server's own addresses are never connected to, whatever is listed;

@@ -1138,9 +1138,9 @@ const paths = {
         patch: {
             tags: ['Health checks'],
             summary: 'Change the policy: the switch, the networks, the ports per kind, the zones, the private CA',
-            description: 'Admins only. Switching off, or taking a zone out, clears the states of its addresses (a zone change when one was down).',
+            description: 'Admins only. Needs MongoDB transactions (a replica set): 409 otherwise. Switching off, or taking a zone out, clears the states of its addresses (a zone change when one was down).',
             requestBody: body(ref('HealthSettings')),
-            responses: responses({ 200: ok('The policy', ref('HealthSettings')) }, 400, 403),
+            responses: responses({ 200: ok('The policy', ref('HealthSettings')) }, 400, 403, 409),
         },
     },
     '/health-checks': {
@@ -1153,15 +1153,15 @@ const paths = {
         post: {
             tags: ['Health checks'],
             summary: 'Make a health check for the A or AAAA records of a name',
-            description: 'Admins only. The zone must be in the policy and the port allowed for the kind. One check per name and type.',
+            description: 'Admins only. Needs MongoDB transactions (409 otherwise). The zone must be in the policy, not a secondary zone, and the port allowed for the kind. One check per name and type.',
             requestBody: body(ref('HealthCheck')),
             responses: responses({ 201: ok('The check', ref('HealthCheck')) }, 400, 403, 409),
         },
     },
     '/health-checks/{checkId}': {
         parameters: [pathParam('checkId', 'The id of the check')],
-        patch: { tags: ['Health checks'], summary: 'Change a check (zone, name and type stay); the states of its addresses start again', description: 'Admins only.', requestBody: body(ref('HealthCheck')), responses: responses({ 200: ok('The check', ref('HealthCheck')) }, 400, 403, 404) },
-        delete: { tags: ['Health checks'], summary: 'Delete a check: every address of the name is answered again', description: 'Admins only.', responses: responses({ 204: { description: 'Deleted' } }, 403, 404) },
+        patch: { tags: ['Health checks'], summary: 'Change a check (zone, name and type stay); the states of its addresses start again', description: 'Admins only.', requestBody: body(ref('HealthCheck')), responses: responses({ 200: ok('The check', ref('HealthCheck')) }, 400, 403, 404, 409) },
+        delete: { tags: ['Health checks'], summary: 'Delete a check: every address of the name is answered again', description: 'Admins only.', responses: responses({ 204: { description: 'Deleted' } }, 403, 404, 409) },
     },
     '/blocking/settings': {
         get: {
