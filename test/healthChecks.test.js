@@ -493,3 +493,77 @@ withDb('secondary zones: no check can be made; an existing check of a zone made 
     assert.match(res.body.details.zone, /secondary/);
     health.setTestHooks(null);
 });
+
+withDb('a revoke committed after the target is validated and before the authorization: no socket (the authorization is the last step before the dial)', async () => {
+    await dropChecks();
+    let connections = 0;
+    const sink = net.createServer((socket) => { connections++; socket.destroy(); });
+    await new Promise((resolve) => sink.listen(0, '127.0.0.1', resolve));
+    const port = sink.address().port;
+    let now = Date.now() + 60_000_000;
+    try {
+        for (const [what, revoke] of [
+            ['off', () => health.updateSettings({ enabled: false })],
+            ['port', () => health.updateSettings({ ports: { tcp: [], http: [], https: [443] } })],
+        ]) {
+            await policy({ ports: { tcp: [port], http: [], https: [443] } });
+            for (let i = 1; i <= 2; i++) {
+                await addA(`ba${i}-${what}.lan.test`, '127.0.0.1');
+                await call('POST', '/health-checks', { zone: zoneId, name: `ba${i}-${what}.lan.test`, type: 'A', kind: 'tcp', port, intervalSeconds: 30 });
+            }
+            connections = 0;
+            let probes = 0;
+            let paused = 0;
+            health.setTestHooks({
+                allowLoopback: true, concurrency: 1,
+                beforeAuthorize: async () => { if (paused++ === 0) await revoke(); }, // the pause: a revoke commits here
+                probe: async (target) => { probes++; return realProbe(target); },
+            });
+            const result = await health.tick(now += 34_000);
+            assert.equal(probes, 0, `${what}: no probe after the revoke`);
+            assert.equal(connections, 0, `${what}: no socket`);
+            assert.ok(result.stopped, `${what}: the run stopped`);
+            health.setTestHooks(null);
+            await dropChecks();
+        }
+    } finally {
+        health.setTestHooks(null);
+        sink.close();
+    }
+});
+
+withDb('a lease that expired during the run (no take-over): its generation publishes nothing; the next run takes a new generation and writes', async () => {
+    await dropChecks();
+    await policy();
+    const a = await addA('exp.lan.test', '192.0.2.110');
+    await addA('exp.lan.test', '192.0.2.111');
+    await call('POST', '/health-checks', { zone: zoneId, name: 'exp.lan.test', type: 'A', kind: 'tcp', port: 22, intervalSeconds: 30 });
+    const HealthSettings = require('../model/mongoDB/healthSettingsModel');
+    let now = Date.now() + 70_000_000;
+    let expire = false;
+    health.setTestHooks({
+        concurrency: 1,
+        probe: async (target) => {
+            if (expire && target.address === '192.0.2.110') {
+                expire = false;
+                // still the owner, same generation, but the lease ran out (in the clock of the run)
+                await HealthSettings.updateOne({ _id: HealthSettings.ID }, { $set: { 'lease.until': new Date(now - 1_000) } });
+            }
+            return { ok: target.address !== '192.0.2.110', reason: 'refused' };
+        },
+    });
+    await health.tick(now += 34_000);
+    await health.tick(now += 34_000);
+    const before = (await HealthSettings.findById(HealthSettings.ID).lean()).lease;
+    expire = true;
+    const third = await health.tick(now += 34_000);
+    assert.notEqual((await stateOf(a.id))?.state, 'down', 'the expired generation did not publish');
+    const lease = (await HealthSettings.findById(HealthSettings.ID).lean()).lease;
+    assert.equal(lease.owner, before.owner, 'no take-over happened');
+    assert.equal(lease.generation, before.generation);
+    void third;
+    await health.tick(now += 34_000);
+    assert.equal((await HealthSettings.findById(HealthSettings.ID).lean()).lease.generation, before.generation + 1, 'a new generation after the expiry');
+    assert.equal((await stateOf(a.id)).state, 'down', 'written by the new generation');
+    health.setTestHooks(null);
+});

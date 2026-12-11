@@ -416,12 +416,18 @@ function targetsOf(checks, records) {
 async function runOne({ check, record }, run) {
     const id = String(record._id);
     const address = record.data?.target;
+    if (!(await unchanged({ check, record }))) return false;
+    if (testHooks?.beforeAuthorize) await testHooks.beforeAuthorize({ check, record });
+    // The authorization, the LAST awaited step before the connection: renewLease writes the policy document, as every
+    // change of the policy does, so MongoDB orders the two. A connection is opened only after an authorization that was
+    // ordered before any revoke, and nothing is awaited between it and the opening of the socket (decide is synchronous,
+    // the probe connects in its first step). A probe authorized before a revoke may still be in flight (at most its
+    // timeout, 10 s); its result is not published (the commit-time fence of transition).
     const settings = await renewLease(run);
     if (!settings) {
         run.stopped = 'the lease or the policy changed';
         return false;
     }
-    if (!(await unchanged({ check, record }))) return false;
     const decision = policy.decide(settings, run.allow, check.kind, address, check.port, testHooks);
     let result;
     if (!decision.ok) result = { ok: false, reason: decision.reason, denied: true };
@@ -464,8 +470,9 @@ async function runOne({ check, record }, run) {
 
 // A change of state: one transaction under the zone guard, fenced at commit time (see the top of this file)
 async function transition(record, check, run, address, from, to, reason) {
-    const at = new Date(run.clock());
     const written = await storage.zoneWrite([check.zone], async () => {
+        // the time of this attempt (a transaction that meets a conflict runs again, later): the lease must still hold now
+        const at = new Date(run.clock());
         // a write of the policy document as the run found it: a policy change or a lease take-over that commits
         // meanwhile conflicts with it, and this runs again and stops here
         const fence = await HealthSettings.updateOne(
