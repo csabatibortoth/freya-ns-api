@@ -389,6 +389,36 @@ const schemas = {
     BlockRuleCreate: { type: 'object', required: ['domain', 'action'], properties: BLOCK_RULE_INPUT },
     BlockRuleUpdate: { type: 'object', properties: BLOCK_RULE_INPUT },
     BlockSettings: { type: 'object', properties: BLOCK_SETTINGS },
+    HealthSettings: {
+        type: 'object',
+        description: 'The policy of the health checks (AES-43): off and empty at first. Loopback, link-local, metadata, multicast and the server\'s own addresses are never checked, whatever is listed.',
+        properties: {
+            enabled: { type: 'boolean', example: false },
+            cidrs: { type: 'array', items: { type: 'string' }, maxItems: 64, example: ['192.168.1.0/24'] },
+            ports: { type: 'object', properties: { tcp: { type: 'array', items: { type: 'integer' } }, http: { type: 'array', items: { type: 'integer' } }, https: { type: 'array', items: { type: 'integer' }, example: [443] } } },
+            zones: { type: 'array', items: { type: 'string' }, description: 'ids of the zones where checks may be made' },
+            privateCa: { type: 'string', nullable: true, description: 'a CA certificate (PEM) trusted for https checks besides the public roots' },
+            revision: { type: 'integer', readOnly: true },
+        },
+    },
+    HealthCheck: {
+        type: 'object',
+        properties: {
+            id: ID,
+            zone: { type: 'string' },
+            name: { type: 'string', example: 'www.example.com' },
+            type: { type: 'string', enum: ['A', 'AAAA'] },
+            kind: { type: 'string', enum: ['tcp', 'http', 'https'] },
+            port: { type: 'integer', minimum: 1, maximum: 65535 },
+            path: { type: 'string', nullable: true, example: '/health', description: 'http and https: the path of the GET (origin form, at most 256 characters)' },
+            accept3xx: { type: 'boolean', description: 'a 3xx answer is healthy too (never followed)' },
+            intervalSeconds: { type: 'integer', minimum: 30, maximum: 3600, example: 60 },
+            timeoutSeconds: { type: 'integer', minimum: 1, maximum: 10, example: 5 },
+            enabled: { type: 'boolean' },
+            revision: { type: 'integer', readOnly: true },
+            history: { type: 'array', readOnly: true, items: { type: 'object', properties: { at: { type: 'string', format: 'date-time' }, address: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, reason: { type: 'string' } } } },
+        },
+    },
     BlockCheck: {
         type: 'object',
         properties: {
@@ -1103,6 +1133,36 @@ const paths = {
     ...recordPaths('/zones/{zoneId}/records', 'Zone records', [ZONE_ID], 'Zone', 'the records of a zone'),
     ...recordPaths('/records', 'Standalone records', [], 'Standalone', 'the standalone records'),
 
+    '/health-checks/settings': {
+        get: { tags: ['Health checks'], summary: 'Read the policy of the health checks', description: 'Admins only.', responses: responses({ 200: ok('The policy', ref('HealthSettings')) }, 403) },
+        patch: {
+            tags: ['Health checks'],
+            summary: 'Change the policy: the switch, the networks, the ports per kind, the zones, the private CA',
+            description: 'Admins only. Switching off, or taking a zone out, clears the states of its addresses (a zone change when one was down).',
+            requestBody: body(ref('HealthSettings')),
+            responses: responses({ 200: ok('The policy', ref('HealthSettings')) }, 400, 403),
+        },
+    },
+    '/health-checks': {
+        get: {
+            tags: ['Health checks'],
+            summary: 'The checks with the addresses of their names and their states',
+            description: 'Admins only. A state is up, down, denied (the policy does not allow the target: no connection was made), unknown or inactive; allDown: every address is down, so all are answered.',
+            responses: responses({ 200: ok('The checks', { type: 'object', properties: { items: { type: 'array', items: ref('HealthCheck') } } }) }, 403),
+        },
+        post: {
+            tags: ['Health checks'],
+            summary: 'Make a health check for the A or AAAA records of a name',
+            description: 'Admins only. The zone must be in the policy and the port allowed for the kind. One check per name and type.',
+            requestBody: body(ref('HealthCheck')),
+            responses: responses({ 201: ok('The check', ref('HealthCheck')) }, 400, 403, 409),
+        },
+    },
+    '/health-checks/{checkId}': {
+        parameters: [pathParam('checkId', 'The id of the check')],
+        patch: { tags: ['Health checks'], summary: 'Change a check (zone, name and type stay); the states of its addresses start again', description: 'Admins only.', requestBody: body(ref('HealthCheck')), responses: responses({ 200: ok('The check', ref('HealthCheck')) }, 400, 403, 404) },
+        delete: { tags: ['Health checks'], summary: 'Delete a check: every address of the name is answered again', description: 'Admins only.', responses: responses({ 204: { description: 'Deleted' } }, 403, 404) },
+    },
     '/blocking/settings': {
         get: {
             tags: ['Blocking'],
@@ -1616,6 +1676,7 @@ module.exports = {
         { name: 'Zone records', description: 'The records of a zone' },
         { name: 'Standalone records', description: 'Records that belong to no zone' },
         { name: 'Blocking', description: 'The settings of the blocking, and the check of a domain' },
+        { name: 'Health checks', description: 'Checks of the addresses of a name, and failover: the policy, the checks, their states (admins only)' },
         { name: 'Block lists', description: 'Lists of domains to block, downloaded from a URL' },
         { name: 'Block rules', description: 'Domains blocked or allowed by hand; they win over the block lists' },
         { name: 'Monitoring', description: 'The queries the name server answered, its clients, and its metrics' },

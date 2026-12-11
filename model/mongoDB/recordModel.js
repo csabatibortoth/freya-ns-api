@@ -21,6 +21,20 @@ const recordSchema = new mongoose.Schema(
         // A record the server made for itself (the challenge of Let's Encrypt): served, but hidden from the lists, the export
         // and the backup, and deleted when the server starts.
         transient: { type: Boolean, default: false },
+        // The state of its health check (AES-43), for an A or AAAA record of a checked set: null when it is not checked.
+        // `address` is the address the state is about: a state whose address is not the record's address (DynDNS, an
+        // edit, an import changed it) counts as unknown. Only `down` takes an address out of the answers (and not when
+        // every address of the set is down: then all are answered). The health check service writes it, nothing else.
+        health: {
+            type: new mongoose.Schema({
+                state: { type: String, enum: ['unknown', 'up', 'down', 'denied'], default: 'unknown' },
+                address: { type: String, default: null },
+                reason: { type: String, default: null },
+                since: { type: Date, default: null },
+                checkedAt: { type: Date, default: null },
+            }, { _id: false }),
+            default: null,
+        },
     },
     { timestamps: true, minimize: false }
 );
@@ -31,6 +45,8 @@ recordSchema.index({ zone: 1, name: 1, type: 1, data: 1 }, { unique: true });
 recordSchema.index({ name: 1, type: 1 });
 // The records with something planned, for the schedule
 recordSchema.index({ activeFrom: 1 }, { partialFilterExpression: { activeFrom: { $type: 'date' } } });
+// The records with a health state (AES-43), for the health check service
+recordSchema.index({ 'health.state': 1 }, { partialFilterExpression: { 'health.state': { $exists: true } } });
 recordSchema.index({ activeUntil: 1 }, { partialFilterExpression: { activeUntil: { $type: 'date' } } });
 
 function toPublic(doc, ret) {

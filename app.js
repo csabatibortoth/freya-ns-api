@@ -52,6 +52,7 @@ function createApp() {
     router.use('/records', require('./routes/recordRoutes'));
     router.use('/blocking', require('./routes/blockingRoutes'));
     router.use('/monitoring', require('./routes/monitoringRoutes'));
+    router.use('/health-checks', require('./routes/healthCheckRoutes'));
     router.use('/backup', require('./routes/backupRoutes'));
     router.use('/certificate', require('./routes/certificateRoutes'));
     router.use('/audit', require('./routes/auditRoutes'));

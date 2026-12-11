@@ -41,6 +41,7 @@ async function main() {
         certificateService.startSchedule(),
         auditService.startSchedule(),
         require('./services/recordScheduleService/recordScheduleService').startSchedule(),
+        require('./services/healthCheckService/healthCheckService').startSchedule(),
     ].filter(Boolean);
     logService.serverStartedLog();
 

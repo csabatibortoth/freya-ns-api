@@ -1084,6 +1084,36 @@ recorded, so they stay when the queries are deleted; `top` is counted from the
 stored queries, and reaches back only as far as those are kept. The counters of
 a client are counted since it was first seen.
 
+### Health checks
+
+Since 2.20.0 (AES-43). An admin can have the addresses of a name checked: every active A or AAAA record of the name is
+checked at its own address, by `tcp` (a connection), `http` or `https` (`GET <path>` with the record name as `Host` and
+SNI; healthy on 2xx, also 3xx when `accept3xx` is set; a redirect is never followed, the body is never read). An address
+is `down` after 3 failed checks in a row and `up` after 2 good ones. **A `down` address is left out of the answers,
+unless every address of the name is down: then all of them are answered** (fail open). A change that changes the
+answers is a change of the zone (its serial is raised), so secondaries and DNSSEC follow.
+
+Off by default, and **admins only**. Checks connect only where the policy (`/health-checks/settings`) allows: listed
+networks (CIDR), listed ports per kind (`https` 443 only at first), listed zones. Loopback, link-local (also the cloud
+metadata addresses), multicast, broadcast and the server's own addresses are never connected to, whatever is listed;
+a target that the policy does not allow gets no connection and the state `denied` (it stays in the answers). HTTPS
+verifies the certificate chain and the name; for internal servers an admin can add a private CA (`privateCa`, PEM).
+Proxy settings of the environment are not used. Limits: 100 checks and 100 addresses, 10 probes at the same time,
+interval 30 to 3600 s, timeout 1 to 10 s. One process runs the checks (a lease in the database). Limit the outgoing
+traffic of the server with a firewall as well: the policy is not a replacement for one.
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/health-checks/settings` | admin | The policy |
+| PATCH | `/health-checks/settings` | admin | `enabled`, `cidrs`, `ports: { tcp, http, https }`, `zones` (ids), `privateCa`; switching off or taking a zone out clears the states |
+| GET | `/health-checks` | admin | The checks, every address with its `state` (`up`, `down`, `denied`, `unknown`, `inactive`), `reason` (a fixed code: `timeout`, `refused`, `reset`, `unreachable`, `tls-invalid`, `status`, `headers-too-large`, `bad-answer`, `denied-address`, `denied-port`, `error`), `since`; `allDown` |
+| POST | `/health-checks` | admin | `{ zone, name, type, kind, port, path, accept3xx, intervalSeconds, timeoutSeconds, enabled }` |
+| PATCH | `/health-checks/:id` | admin | Change a check (not its zone, name or type); its states start again |
+| DELETE | `/health-checks/:id` | admin | Delete a check; all addresses are answered again |
+
+The state is stored on the record (`health`); a name server built on this package answers with
+`services/healthCheckService/serving.js` (`servedRecords`). The backup does not hold the checks or the policy yet.
+
 ### Export and import
 
 Moves the configuration of a system to another one. Both are for the `admin`
@@ -1350,6 +1380,10 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 ```
 
 ## Release notes
+
+### 2.20.0 (not released yet)
+- Health checks and failover (AES-43): admin-only policy and checks (tcp, http, https), a `down` address left out of the
+  answers unless all are down, the serial raised when the answers change; see *Health checks*.
 
 ### 2.19.2
 
