@@ -1,6 +1,6 @@
 # freya-ns-api
 
-Management API for the Freya DNS server, version 2.19.2. It is the administrative
+Management API for the Freya DNS server, version 2.20.0. It is the administrative
 side of the name server: the place where the people who run it are managed,
 where the zones and records it serves and the domains it blocks are managed, and
 where what it did can be looked up.
@@ -1390,9 +1390,16 @@ curl -X POST "http://new:45451/api/zones/import?dryRun=true" -H "Authorization: 
 
 ## Release notes
 
-### 2.20.0 (not released yet)
-- Health checks and failover (AES-43): admin-only policy and checks (tcp, http, https), a `down` address left out of the
-  answers unless all are down, the serial raised when the answers change; see *Health checks*.
+### 2.20.0
+
+- **Health checks and failover** (AES-43): admin-only policy and checks (tcp, http, https) of the A and AAAA records of
+  a name; a `down` address is left out of the answers unless all are down (fail open), and the serial is raised when
+  the answers change. Off by default; checks reach only the networks, ports and zones of the policy, never loopback,
+  link-local, metadata or the server's own addresses. See *Health checks*. A name server built on this package answers
+  with `services/healthCheckService/serving.js`.
+- **Upgrading from 2.19.x**: nothing changes until an admin switches the checks on. Health checks need MongoDB as a
+  replica set (as dynamic DNS); on a standalone MongoDB the policy and the checks can not be changed (409). The
+  check definitions and the policy are not in the backup yet (AES-125).
 
 ### 2.19.2
 
